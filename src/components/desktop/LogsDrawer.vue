@@ -14,8 +14,11 @@ const filteredLogs = computed(() => {
 </script>
 
 <template>
-  <section class="rounded-2xl border border-white/8 bg-zinc-900/75">
-    <div class="flex items-center justify-between px-5 py-3">
+  <section
+    class="rounded-2xl border border-white/8 bg-zinc-900/75"
+    :class="expanded ? 'flex min-h-56 flex-1 flex-col overflow-hidden' : 'shrink-0'"
+  >
+    <div class="flex shrink-0 items-center justify-between px-5 py-3">
       <button
         type="button"
         class="flex items-center gap-2 text-left"
@@ -66,7 +69,7 @@ const filteredLogs = computed(() => {
 
     <div
       v-if="expanded"
-      class="max-h-52 overflow-y-auto border-t border-white/8 bg-zinc-950/80 px-4 py-2.5 font-mono text-[11px] leading-relaxed"
+      class="min-h-0 flex-1 overflow-y-auto border-t border-white/8 bg-zinc-950/80 px-4 py-2.5 font-mono text-[11px] leading-relaxed"
     >
       <div v-if="filteredLogs.length === 0" class="py-4 text-center text-zinc-600">
         No log entries matching filter.

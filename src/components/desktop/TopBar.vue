@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Mic, Power, QrCode, Radio } from '@lucide/vue';
+import { Power, QrCode, Radio } from '@lucide/vue';
 import { useDesktopStore } from '@/stores/desktopStore';
 
 const store = useDesktopStore();
@@ -10,11 +10,11 @@ const store = useDesktopStore();
     class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/8 bg-zinc-900/75 px-5 py-3.5 backdrop-blur-xl"
   >
     <div class="flex items-center gap-3">
-      <div
-        class="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500/25 to-blue-500/20 ring-1 ring-violet-400/30"
-      >
-        <Mic class="h-5 w-5 text-violet-300" />
-      </div>
+      <img
+        src="/airmic-icon.png"
+        alt="AirMic"
+        class="h-10 w-10 rounded-xl ring-1 ring-white/15"
+      />
       <div>
         <div class="flex items-center gap-2">
           <h1 class="text-base font-semibold tracking-tight text-zinc-100">AirMic-Sink</h1>

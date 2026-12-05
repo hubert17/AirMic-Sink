@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { renderSVG } from 'uqr';
-import { Check, Copy, Eye, EyeOff, RefreshCw, X } from '@lucide/vue';
+import { Check, Copy, RefreshCw, X } from '@lucide/vue';
 import { useDesktopStore } from '@/stores/desktopStore';
 
 const store = useDesktopStore();
@@ -11,8 +11,6 @@ const port = ref(8443);
 const bindAll = ref(false);
 const tunnelUrl = ref('');
 const autoStart = ref(true);
-const customPasscode = ref('');
-const showPasscode = ref(false);
 const copiedField = ref<string | null>(null);
 
 watch(
@@ -26,7 +24,6 @@ watch(
         bindAll.value = store.state.config.bindAllInterfaces;
         tunnelUrl.value = store.state.config.publicTunnelUrl;
         autoStart.value = store.state.config.autoStartServer;
-        customPasscode.value = store.state.streamPasscode;
       }
       if (!dlg.open) dlg.showModal();
     } else if (dlg.open) {
@@ -41,8 +38,10 @@ const qrSvg = computed(() => {
   return renderSVG(link, { border: 2, ecc: 'M' });
 });
 
-function copyText(text: string, field: string) {
-  void navigator.clipboard.writeText(text);
+async function copyText(text: string, field: string) {
+  if (!text) return;
+  const ok = await store.copyToClipboard(text);
+  if (!ok) return;
   copiedField.value = field;
   window.setTimeout(() => {
     if (copiedField.value === field) copiedField.value = null;
@@ -51,9 +50,6 @@ function copyText(text: string, field: string) {
 
 async function saveNetwork() {
   await store.updateServerSettings(port.value, bindAll.value, tunnelUrl.value, autoStart.value);
-  if (customPasscode.value.trim() !== store.state?.streamPasscode) {
-    await store.setCustomPasscode(customPasscode.value);
-  }
 }
 
 function handleBackdropPointer(e: PointerEvent) {
@@ -144,26 +140,30 @@ function handleBackdropPointer(e: PointerEvent) {
           />
         </label>
 
-        <!-- Passcode -->
+        <!-- Passcode (read-only & unmasked so field and QR stay in lockstep) -->
         <div>
           <span class="text-xs font-medium text-zinc-300">Stream Passcode</span>
           <div class="mt-1 flex items-center gap-2">
             <input
-              v-model="customPasscode"
-              :type="showPasscode ? 'text' : 'password'"
-              class="w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 outline-none focus:border-violet-500"
+              :value="store.state?.streamPasscode ?? ''"
+              type="text"
+              readonly
+              aria-label="Stream Passcode"
+              class="w-full cursor-text select-all rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 font-mono text-sm tracking-wider text-zinc-100 outline-none focus:border-violet-500"
             />
             <button
               type="button"
-              aria-label="Toggle passcode visibility"
+              title="Copy passcode"
+              aria-label="Copy passcode"
               class="rounded-xl border border-white/10 bg-zinc-800 p-2 text-zinc-300 hover:bg-zinc-700"
-              @click="showPasscode = !showPasscode"
+              @click="copyText(store.state?.streamPasscode ?? '', 'passcode')"
             >
-              <component :is="showPasscode ? EyeOff : Eye" class="h-4 w-4" />
+              <component :is="copiedField === 'passcode' ? Check : Copy" class="h-4 w-4 text-emerald-400" />
             </button>
             <button
               type="button"
               title="Regenerate passcode"
+              aria-label="Regenerate passcode"
               class="rounded-xl border border-white/10 bg-zinc-800 p-2 text-zinc-300 hover:bg-zinc-700"
               @click="store.regeneratePasscode()"
             >
@@ -177,10 +177,10 @@ function handleBackdropPointer(e: PointerEvent) {
           <span>Auto-start server on app launch</span>
         </label>
 
-        <div class="flex items-center justify-end gap-2 pt-1">
+        <div class="pt-1">
           <button
             type="button"
-            class="rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-violet-500"
+            class="w-full rounded-xl bg-violet-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-violet-500"
             @click="saveNetwork"
           >
             Save &amp; Apply

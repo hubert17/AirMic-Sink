@@ -100,6 +100,7 @@ export const useMobileStore = defineStore('mobile', () => {
       await loadDevices();
     } catch (err) {
       errorMsg.value = err instanceof Error ? err.message : String(err);
+      client.stop();
       await keepAlive.stop();
     }
   }

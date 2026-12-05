@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue';
+import { computed, onBeforeUnmount, onMounted } from 'vue';
 import { AlertCircle } from '@lucide/vue';
 import AudioRoutingCard from '@/components/desktop/AudioRoutingCard.vue';
 import DriverSetupBanner from '@/components/desktop/DriverSetupBanner.vue';
@@ -11,6 +11,16 @@ import VoiceDspCard from '@/components/desktop/VoiceDspCard.vue';
 import { useDesktopStore } from '@/stores/desktopStore';
 
 const store = useDesktopStore();
+const activeError = computed(() => store.errorMsg || store.state?.serverError || null);
+
+function onTitlebarMouseDown(ev: MouseEvent) {
+  if (ev.detail === 2) {
+    ev.preventDefault();
+    void store.toggleMaximizeHeight();
+  } else if (ev.detail === 1) {
+    void store.startWindowDrag();
+  }
+}
 
 onMounted(() => {
   void store.init();
@@ -22,22 +32,37 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="mx-auto flex min-h-dvh max-w-5xl flex-col gap-4 p-4 sm:p-5">
-    <TopBar />
-
+  <div class="flex h-dvh flex-col overflow-y-auto">
+    <!-- Custom Overlay titlebar strip: double-click maximizes height only without changing width -->
     <div
-      v-if="store.errorMsg"
-      class="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-950/50 px-4 py-2.5 text-xs text-rose-200"
+      class="sticky top-0 z-30 flex h-9 shrink-0 select-none items-center justify-center border-b border-white/6 bg-zinc-950/90 pl-20 pr-4 backdrop-blur-md"
+      @mousedown.left="onTitlebarMouseDown"
     >
-      <AlertCircle class="h-4 w-4 shrink-0 text-rose-400" />
-      <span>{{ store.errorMsg }}</span>
+      <span class="pointer-events-none text-xs font-medium tracking-wide text-zinc-400">
+        AirMic
+      </span>
     </div>
 
-    <DriverSetupBanner />
-    <AudioRoutingCard />
-    <VoiceDspCard />
-    <TurnSettingsCard />
-    <LogsDrawer />
-    <ServerPairingModal />
-  </main>
+    <main class="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-4 px-4 pb-5 pt-3 sm:px-5">
+      <div class="flex shrink-0 flex-col gap-4">
+        <TopBar />
+
+        <div
+          v-if="activeError"
+          class="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-950/50 px-4 py-2.5 text-xs text-rose-200"
+        >
+          <AlertCircle class="h-4 w-4 shrink-0 text-rose-400" />
+          <span>{{ activeError }}</span>
+        </div>
+
+        <DriverSetupBanner />
+        <AudioRoutingCard />
+        <VoiceDspCard />
+        <TurnSettingsCard />
+      </div>
+
+      <LogsDrawer />
+      <ServerPairingModal />
+    </main>
+  </div>
 </template>

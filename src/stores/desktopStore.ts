@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
-import { tauriInvoke, tauriListen } from '@/composables/usePlatform';
+import { isTauriRuntime, tauriInvoke, tauriListen } from '@/composables/usePlatform';
 import type {
   AppStateSnapshot,
   DspSettings,
@@ -74,7 +74,7 @@ export const useDesktopStore = defineStore('desktop', () => {
     unlistenFns.push(
       await tauriListen('airmic://copy-magic-link', () => {
         if (state.value?.magicLink) {
-          void navigator.clipboard.writeText(state.value.magicLink);
+          void copyToClipboard(state.value.magicLink);
         }
       }),
     );
@@ -223,6 +223,32 @@ export const useDesktopStore = defineStore('desktop', () => {
     }
   }
 
+  async function startWindowDrag() {
+    await tauriInvoke('start_window_drag');
+  }
+
+  async function toggleMaximizeHeight() {
+    await tauriInvoke('toggle_maximize_height');
+  }
+
+  async function copyToClipboard(text: string): Promise<boolean> {
+    if (!text) return false;
+    if (isTauriRuntime()) {
+      try {
+        await tauriInvoke('copy_to_clipboard', { text });
+        return true;
+      } catch {
+        // Fallback to browser clipboard API if native command fails
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   return {
     state,
     telemetry,
@@ -249,5 +275,8 @@ export const useDesktopStore = defineStore('desktop', () => {
     setTurnSettings,
     toggle440HzTest,
     runLatencyProbe,
+    startWindowDrag,
+    toggleMaximizeHeight,
+    copyToClipboard,
   };
 });

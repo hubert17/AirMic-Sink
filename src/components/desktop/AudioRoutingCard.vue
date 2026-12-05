@@ -33,6 +33,10 @@ const selectedOutName = computed(
   () => outputDevices.value.find((d) => d.uid === store.state?.config.outputSinkUid)?.name ?? '—',
 );
 
+const selectedInName = computed(
+  () => inputDevices.value.find((d) => d.uid === store.state?.config.inputCaptureUid)?.name ?? null,
+);
+
 function onOutputChange(ev: Event) {
   const uid = (ev.target as HTMLSelectElement).value || null;
   void store.setRouting(uid, store.state?.config.inputCaptureUid ?? null);
@@ -116,7 +120,14 @@ function onInputChange(ev: Event) {
           </select>
         </label>
         <p class="text-[11px] text-zinc-500">
-          Requires a second virtual bus (e.g. BlackHole 16ch). Never routes to same bus.
+          <template v-if="selectedInName">
+            In Teams / Zoom, select <span class="text-zinc-300">{{ selectedInName }}</span> as
+            Speaker.
+          </template>
+          <template v-else>
+            Optional: select a second virtual bus (e.g. VB-Cable or BlackHole 16ch) to hear
+            meeting audio on your phone.
+          </template>
         </p>
         <canvas ref="outMeterCanvas" width="320" height="8" class="h-2 w-full rounded-full" />
       </div>

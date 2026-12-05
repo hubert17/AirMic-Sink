@@ -54,6 +54,36 @@ export const PRESET_CONFIGS: Record<AudioPreset, PresetMediaConfig> = {
   },
 };
 
+export function formatPasscodeInput(previous: string, rawNext: string): string {
+  const cleanNext = rawNext
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toUpperCase()
+    .slice(0, 8);
+  const isDeleting = rawNext.length < previous.length;
+
+  if (isDeleting) {
+    if (
+      previous.length === 5 &&
+      previous.endsWith('-') &&
+      rawNext === previous.slice(0, 4)
+    ) {
+      return cleanNext.slice(0, 3);
+    }
+    if (cleanNext.length <= 4) {
+      return cleanNext;
+    }
+    return `${cleanNext.slice(0, 4)}-${cleanNext.slice(4)}`;
+  }
+
+  if (cleanNext.length < 4) {
+    return cleanNext;
+  }
+  if (cleanNext.length === 4) {
+    return `${cleanNext}-`;
+  }
+  return `${cleanNext.slice(0, 4)}-${cleanNext.slice(4)}`;
+}
+
 export function extractAndScrubPasscodeHash(loc: Location = window.location): string | null {
   const hash = loc.hash || '';
   if (!hash.startsWith('#')) return null;
@@ -310,6 +340,7 @@ export class WebRtcMicClient {
         document.body.appendChild(this.returnAudioEl);
       }
       this.returnAudioEl.srcObject = ev.streams[0] ?? new MediaStream([ev.track]);
+      void this.returnAudioEl.play().catch(() => {});
     };
 
     await this.sendOffer(false);

@@ -27,7 +27,7 @@ function onPttUp() {
 </script>
 
 <template>
-  <section class="flex flex-col items-center gap-4 rounded-3xl border border-white/8 bg-zinc-900/75 p-6">
+  <section class="flex flex-col items-center gap-4 py-1">
     <div class="flex w-full items-center justify-between text-xs text-zinc-400">
       <span class="font-medium uppercase tracking-wider">
         {{ store.isTestMode ? 'Loopback Test Active' : 'Live Microphone' }}
@@ -47,6 +47,13 @@ function onPttUp() {
       >
         {{ store.pushToTalk ? 'Mode: Push-to-Talk' : 'Mode: Tap-to-Mute' }}
       </button>
+    </div>
+
+    <div
+      class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-white/8 bg-zinc-950/75 px-3 py-1 text-[11px] text-zinc-300"
+    >
+      <Mic class="h-3 w-3 shrink-0 text-emerald-400" />
+      <span class="truncate">{{ store.selectedDevice?.label || 'Default Microphone' }}</span>
     </div>
 
     <!-- Giant thumb-friendly Mute / PTT button -->

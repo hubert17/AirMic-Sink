@@ -49,6 +49,7 @@ export interface PersistedConfig {
 export interface AppStateSnapshot {
   serverRunning: boolean;
   serverAddr: string;
+  serverError: string | null;
   sessionStatus: string;
   activePreset: string | null;
   muted: boolean;

@@ -1,9 +1,19 @@
 <script setup lang="ts">
 import { AlertTriangle, Lock, Mic, Play, Radio, RefreshCw } from '@lucide/vue';
+import { formatPasscodeInput } from '@/composables/useWebRtcClient';
 import { useMobileStore } from '@/stores/mobileStore';
 import type { AudioPreset } from '@/types/airmic';
 
 const store = useMobileStore();
+
+function onPasscodeInput(ev: Event) {
+  const el = ev.target as HTMLInputElement;
+  const formatted = formatPasscodeInput(store.passcode, el.value);
+  store.passcode = formatted;
+  if (el.value !== formatted) {
+    el.value = formatted;
+  }
+}
 
 const PRESETS: Array<{ id: AudioPreset; title: string; subtitle: string }> = [
   { id: 'studioVoice', title: 'Studio Voice', subtitle: '48 kbps · 20 ms · FEC' },
@@ -14,7 +24,7 @@ const PRESETS: Array<{ id: AudioPreset; title: string; subtitle: string }> = [
 </script>
 
 <template>
-  <section class="space-y-4 rounded-3xl border border-white/8 bg-zinc-900/75 p-5">
+  <section class="space-y-4 py-1">
     <!-- Passcode -->
     <label class="block">
       <span class="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
@@ -22,12 +32,17 @@ const PRESETS: Array<{ id: AudioPreset; title: string; subtitle: string }> = [
         <span>Stream Passcode</span>
       </span>
       <input
-        v-model="store.passcode"
-        type="password"
+        :value="store.passcode"
+        type="text"
         autocomplete="off"
+        autocapitalize="characters"
+        autocorrect="off"
+        spellcheck="false"
+        maxlength="9"
         placeholder="XXXX-XXXX"
         :disabled="store.isStreaming"
-        class="mt-1.5 w-full rounded-xl border border-white/10 bg-zinc-950 px-3.5 py-2.5 font-mono text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-violet-500 disabled:opacity-50"
+        class="mt-1.5 w-full rounded-xl border border-white/10 bg-zinc-950 px-3.5 py-2.5 font-mono text-sm tracking-wider text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-violet-500 disabled:opacity-50"
+        @input="onPasscodeInput"
       />
     </label>
 

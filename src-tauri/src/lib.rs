@@ -40,6 +40,7 @@ use tauri_plugin_opener::OpenerExt;
 pub struct AppStateSnapshot {
     pub server_running: bool,
     pub server_addr: String,
+    pub server_error: Option<String>,
     pub session_status: String,
     pub active_preset: Option<String>,
     pub muted: bool,
@@ -72,6 +73,8 @@ pub struct AppState {
     server_handle: tokio::sync::Mutex<Option<EmbeddedServerHandle>>,
     rtc_handle: Mutex<Option<ReceiverEngineHandle>>,
     sine_test: Mutex<Option<SineWaveTestRunner>>,
+    last_server_error: Mutex<Option<String>>,
+    saved_vertical_bounds: Mutex<Option<(i32, u32)>>,
 }
 
 impl AppState {
@@ -95,12 +98,16 @@ impl AppState {
         }
 
         self.stop_440hz_test();
+        *self.last_server_error.lock() = None;
 
         let cfg = self.config.lock().clone();
         let secrets = self.secrets.lock().clone();
 
         let Some(output_uid) = cfg.output_sink_uid.clone() else {
-            return Err("No virtual audio output sink selected. Install BlackHole 2ch first.".to_string());
+            let msg =
+                "No virtual audio output sink selected. Install BlackHole 2ch first.".to_string();
+            *self.last_server_error.lock() = Some(msg.clone());
+            return Err(msg);
         };
 
         let ice_servers = resolve_ice_servers(&cfg.turn, &secrets.turn_secret).await;
@@ -118,7 +125,11 @@ impl AppState {
             bridge.clone(),
         )
         .await
-        .map_err(|e| format!("Failed starting server on port {}: {e}", cfg.server_port))?;
+        .map_err(|e| {
+            let msg = format!("Failed starting server on port {}: {e}", cfg.server_port);
+            *self.last_server_error.lock() = Some(msg.clone());
+            msg
+        })?;
 
         let ctrl_for_sink = self.controls.clone();
         let ctrl_for_src = self.controls.clone();
@@ -148,6 +159,7 @@ impl AppState {
     }
 
     pub async fn stop_server(&self) {
+        *self.last_server_error.lock() = None;
         if let Some(rtc) = self.rtc_handle.lock().take() {
             rtc.stop();
         }
@@ -212,6 +224,7 @@ impl AppState {
         AppStateSnapshot {
             server_running,
             server_addr,
+            server_error: self.last_server_error.lock().clone(),
             session_status,
             active_preset,
             muted: self.controls.is_mute_incoming(),
@@ -408,7 +421,7 @@ async fn set_turn_settings(
         cfg.turn = turn.clone();
         save_config(&cfg);
     }
-    let resolved_secret = {
+    let _ = {
         let mut sec = state.secrets.lock();
         if let Some(new_sec) = turn_secret {
             sec.turn_secret = new_sec.trim().to_string();
@@ -417,8 +430,9 @@ async fn set_turn_settings(
         sec.turn_secret.clone()
     };
 
-    if let Some(srv) = state.server_handle.lock().await.as_ref() {
-        srv.update_turn(turn, resolved_secret);
+    if state.is_server_running() {
+        state.stop_server().await;
+        state.start_server().await?;
     }
     Ok(state.snapshot())
 }
@@ -469,6 +483,105 @@ fn clear_logs(state: tauri::State<'_, AppState>) {
 }
 
 #[tauri::command]
+fn start_window_drag(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toggle_maximize_height(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let monitor = window
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "No active monitor".to_string())?;
+    let work_area = monitor.work_area();
+    let outer_pos = window.outer_position().map_err(|e| e.to_string())?;
+    let outer_size = window.outer_size().map_err(|e| e.to_string())?;
+    let inner_size = window.inner_size().map_err(|e| e.to_string())?;
+
+    let frame_overhead = outer_size.height.saturating_sub(inner_size.height);
+    let target_inner_h = work_area.size.height.saturating_sub(frame_overhead);
+
+    let already_tall = (outer_pos.y - work_area.position.y).abs() <= 4
+        && (outer_size.height as i64 - work_area.size.height as i64).abs() <= 8;
+
+    if already_tall && let Some((prev_y, prev_inner_h)) = state.saved_vertical_bounds.lock().take()
+    {
+        window
+            .set_position(tauri::PhysicalPosition::new(outer_pos.x, prev_y))
+            .map_err(|e| e.to_string())?;
+        window
+            .set_size(tauri::PhysicalSize::new(inner_size.width, prev_inner_h))
+            .map_err(|e| e.to_string())?;
+    } else {
+        *state.saved_vertical_bounds.lock() = Some((outer_pos.y, inner_size.height));
+        window
+            .set_position(tauri::PhysicalPosition::new(outer_pos.x, work_area.position.y))
+            .map_err(|e| e.to_string())?;
+        window
+            .set_size(tauri::PhysicalSize::new(inner_size.width, target_inner_h))
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+fn copy_to_clipboard(text: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("pbcopy")
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed launching pbcopy: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| format!("Failed writing to pbcopy: {e}"))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("Failed waiting on pbcopy: {e}"))?;
+        if !status.success() {
+            return Err("pbcopy exited with non-zero status".to_string());
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("clip")
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed launching clip: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| format!("Failed writing to clip: {e}"))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("Failed waiting on clip: {e}"))?;
+        if !status.success() {
+            return Err("clip exited with non-zero status".to_string());
+        }
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = text;
+        Err("Clipboard command unsupported on this OS".to_string())
+    }
+}
+
+#[tauri::command]
 fn open_logs_folder(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
     let path = state.logs_dir.to_string_lossy().to_string();
     app.opener().open_path(path, None::<&str>).map_err(|e| e.to_string())
@@ -514,6 +627,8 @@ pub fn run() {
         server_handle: tokio::sync::Mutex::new(None),
         rtc_handle: Mutex::new(None),
         sine_test: Mutex::new(None),
+        last_server_error: Mutex::new(None),
+        saved_vertical_bounds: Mutex::new(None),
     };
 
     tauri::Builder::default()
@@ -609,6 +724,9 @@ pub fn run() {
             get_logs,
             clear_logs,
             open_logs_folder,
+            copy_to_clipboard,
+            start_window_drag,
+            toggle_maximize_height,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AirMic Tauri application");

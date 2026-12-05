@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   deriveWebSocketUrl,
   extractAndScrubPasscodeHash,
+  formatPasscodeInput,
   isBluetoothMicLabel,
   rewriteSdpOpusFmtp,
 } from '../composables/useWebRtcClient';
@@ -45,5 +46,19 @@ describe('Mobile WebRTC Client helpers', () => {
     const music = rewriteSdpOpusFmtp(sdp, 'musicHiFi');
     expect(music).toContain('useinbandfec=0;stereo=1;sprop-stereo=1');
     expect(music).toContain('maxaveragebitrate=128000');
+  });
+
+  it('formats stream passcode with KaraoCraft-style auto-hyphen on type and erase', () => {
+    expect(formatPasscodeInput('', 'a')).toBe('A');
+    expect(formatPasscodeInput('AB', 'ABc')).toBe('ABC');
+    expect(formatPasscodeInput('ABC', 'ABCd')).toBe('ABCD-');
+    expect(formatPasscodeInput('ABCD-', 'ABCD-e')).toBe('ABCD-E');
+    // Erasing 5th char removes both 5th char and hyphen
+    expect(formatPasscodeInput('ABCD-E', 'ABCD-')).toBe('ABCD');
+    // Erasing right after auto-hyphen removes hyphen + 4th char
+    expect(formatPasscodeInput('ABCD-', 'ABCD')).toBe('ABC');
+    // Pasting full code with or without hyphen normalizes cleanly
+    expect(formatPasscodeInput('', 'abcd1234')).toBe('ABCD-1234');
+    expect(formatPasscodeInput('', 'abcd-1234')).toBe('ABCD-1234');
   });
 });

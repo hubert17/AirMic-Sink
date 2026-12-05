@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted } from 'vue';
-import { AlertCircle, Mic } from '@lucide/vue';
+import { AlertCircle } from '@lucide/vue';
 import ConnectionForm from '@/components/mobile/ConnectionForm.vue';
 import MicControlHero from '@/components/mobile/MicControlHero.vue';
 import OledSaverOverlay from '@/components/mobile/OledSaverOverlay.vue';
@@ -8,6 +8,7 @@ import TelemetryStrip from '@/components/mobile/TelemetryStrip.vue';
 import { useMobileStore } from '@/stores/mobileStore';
 
 const store = useMobileStore();
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.0.0';
 
 onMounted(() => {
   void store.init();
@@ -15,16 +16,18 @@ onMounted(() => {
 </script>
 
 <template>
-  <main class="mx-auto flex min-h-dvh max-w-md flex-col justify-between gap-4 px-4 py-6">
-    <div class="space-y-4">
-      <!-- Header -->
+  <main
+    class="mx-auto flex min-h-dvh max-w-md flex-col px-4 pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+  >
+    <!-- Top Section: Header & Errors -->
+    <div class="shrink-0 space-y-3 border-b border-white/8 pb-4">
       <header class="flex items-center justify-between">
         <div class="flex items-center gap-2.5">
-          <div
-            class="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-500/30 to-blue-500/20 ring-1 ring-violet-400/30"
-          >
-            <Mic class="h-5 w-5 text-violet-300" />
-          </div>
+          <img
+            src="/airmic-icon.png"
+            alt="AirMic"
+            class="h-10 w-10 rounded-2xl ring-1 ring-white/15"
+          />
           <div>
             <h1 class="text-base font-bold tracking-tight text-zinc-100">AirMic-Sink</h1>
             <p class="text-[11px] text-zinc-400">Ultra-Low-Latency WebRTC Mic</p>
@@ -51,16 +54,25 @@ onMounted(() => {
         <AlertCircle class="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
         <span>{{ store.errorMsg }}</span>
       </div>
-
-      <MicControlHero v-if="store.isStreaming" />
-      <ConnectionForm />
-      <TelemetryStrip />
     </div>
 
-    <footer class="text-center text-[11px] text-zinc-600">
-      Wake Lock: {{ store.wakeLockActive ? 'Active' : 'Inactive' }} ·
-      {{ store.isMobileDevice ? 'Mobile' : 'Desktop Browser' }}
-    </footer>
+    <!-- Middle Section: Centered Setup Form or Live Mic Console -->
+    <div class="flex flex-1 flex-col justify-center py-5">
+      <MicControlHero v-if="store.isStreaming" />
+      <ConnectionForm v-else />
+    </div>
+
+    <!-- Bottom Section: Sticky Telemetry & Attribution Footer -->
+    <div class="mt-auto shrink-0 space-y-3.5 border-t border-white/8 pt-4">
+      <TelemetryStrip />
+      <footer class="space-y-0.5 text-center">
+        <p class="text-[11px] font-medium text-zinc-500">AirMic-Sink v{{ appVersion }} by Gabs</p>
+        <p class="text-[11px] text-zinc-600">
+          Device: {{ store.isMobileDevice ? 'Mobile' : 'Desktop' }} | Wake Lock:
+          {{ store.wakeLockActive ? 'Active' : 'Inactive' }}
+        </p>
+      </footer>
+    </div>
 
     <OledSaverOverlay />
   </main>

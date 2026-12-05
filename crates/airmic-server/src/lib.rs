@@ -15,9 +15,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use parking_lot::RwLock;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
-use tokio::net::TcpListener;
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
 #[derive(Debug, Clone)]
@@ -48,6 +49,25 @@ impl EmbeddedServerHandle {
         cfg: ServerConfig,
         bridge: Arc<InProcessSignalingBridge>,
     ) -> Result<Self> {
+        if cfg.port != 0 {
+            let v4_probe = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), cfg.port);
+            let v6_probe = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), cfg.port);
+            let probe_timeout = Duration::from_millis(120);
+            let in_use = matches!(
+                tokio::time::timeout(probe_timeout, TcpStream::connect(v4_probe)).await,
+                Ok(Ok(_))
+            ) || matches!(
+                tokio::time::timeout(probe_timeout, TcpStream::connect(v6_probe)).await,
+                Ok(Ok(_))
+            );
+            if in_use {
+                anyhow::bail!(
+                    "Port {} is already in use by another app or Docker/OrbStack container. Stop it or pick a different port in Pair / Tunnel.",
+                    cfg.port
+                );
+            }
+        }
+
         let host = if cfg.bind_all_interfaces {
             IpAddr::V4(Ipv4Addr::UNSPECIFIED)
         } else {
@@ -277,5 +297,32 @@ mod tests {
             }
         };
         assert!(matches!(replaced_msg, ServerToClientMessage::Replaced));
+    }
+
+    #[tokio::test]
+    async fn rejects_port_already_in_use() {
+        let occupied = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = occupied.local_addr().unwrap().port();
+        let (bridge, _rx) = InProcessSignalingBridge::new();
+
+        let err = match EmbeddedServerHandle::start(
+            ServerConfig {
+                port,
+                bind_all_interfaces: false,
+                passcode: "ABCD-EFGH".to_string(),
+                turn: TurnConfig::default(),
+                turn_secret: String::new(),
+            },
+            Arc::new(bridge),
+        )
+        .await
+        {
+            Ok(_) => panic!("expected port-in-use error"),
+            Err(err) => err,
+        };
+        assert!(
+            err.to_string().contains("already in use"),
+            "unexpected error: {err}"
+        );
     }
 }

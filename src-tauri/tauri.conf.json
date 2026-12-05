@@ -19,6 +19,8 @@
         "minWidth": 780,
         "minHeight": 580,
         "backgroundColor": "#09090b",
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
         "resizable": true,
         "center": true
       }

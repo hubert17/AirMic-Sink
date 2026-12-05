@@ -1,10 +1,17 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { ChevronDown, Shield } from '@lucide/vue';
 import { useDesktopStore } from '@/stores/desktopStore';
 import type { TurnConfig } from '@/types/airmic';
 
 const store = useDesktopStore();
+const turnStatusLabel = computed(() => {
+  const turn = store.state?.config.turn;
+  if (!turn?.enabled) return 'Optional — Free STUN Active';
+  if (turn.provider?.provider === 'cloudflareRealtime') return 'Cloudflare TURN Active';
+  if (turn.provider?.provider === 'custom') return 'Custom TURN Active';
+  return 'TURN Enabled';
+});
 const expanded = ref(false);
 const enabled = ref(false);
 const mode = ref<'cloudflareRealtime' | 'custom'>('cloudflareRealtime');
@@ -65,7 +72,7 @@ async function saveTurn() {
       <div class="flex items-center gap-2">
         <Shield class="h-4 w-4 text-sky-400" />
         <span class="text-sm font-semibold text-zinc-100">
-          TURN Traversal Fallback (Optional — Free STUN Active)
+          TURN Traversal Fallback ({{ turnStatusLabel }})
         </span>
       </div>
       <ChevronDown
