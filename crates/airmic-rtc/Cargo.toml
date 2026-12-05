@@ -1,0 +1,22 @@
+[package]
+name = "airmic-rtc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+airmic-audio = { path = "../airmic-audio" }
+airmic-protocol = { path = "../airmic-protocol" }
+airmic-server = { path = "../airmic-server" }
+anyhow.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+hound = "3.5"
+parking_lot.workspace = true
+rand.workspace = true
+rtc = "0.21"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+webrtc = { version = "0.21", features = ["runtime-tokio", "crypto-ring"] }

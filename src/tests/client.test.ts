@@ -1,0 +1,49 @@
+import { describe, expect, it } from 'vitest';
+import {
+  deriveWebSocketUrl,
+  extractAndScrubPasscodeHash,
+  isBluetoothMicLabel,
+  rewriteSdpOpusFmtp,
+} from '../composables/useWebRtcClient';
+
+describe('Mobile WebRTC Client helpers', () => {
+  it('extracts passcode from #key= hash fragment cleanly', () => {
+    const fakeLoc = {
+      hash: '#key=ABCD-2345',
+      pathname: '/',
+      search: '',
+    } as Location;
+    expect(extractAndScrubPasscodeHash(fakeLoc)).toBe('ABCD-2345');
+
+    const emptyLoc = { hash: '', pathname: '/', search: '' } as Location;
+    expect(extractAndScrubPasscodeHash(emptyLoc)).toBeNull();
+  });
+
+  it('derives wss:// for https and ws:// for http origins', () => {
+    expect(
+      deriveWebSocketUrl({ protocol: 'https:', host: 'airmic.example.com' } as Location),
+    ).toBe('wss://airmic.example.com/ws');
+    expect(
+      deriveWebSocketUrl({ protocol: 'http:', host: '127.0.0.1:8443' } as Location),
+    ).toBe('ws://127.0.0.1:8443/ws');
+  });
+
+  it('flags Bluetooth headsets for SCO latency warning while leaving wired mics clear', () => {
+    expect(isBluetoothMicLabel('AirPods Pro Hands-Free AG Audio')).toBe(true);
+    expect(isBluetoothMicLabel('Galaxy Buds2 Bluetooth')).toBe(true);
+    expect(isBluetoothMicLabel('iPhone Microphone')).toBe(false);
+    expect(isBluetoothMicLabel('Shure MV7 USB')).toBe(false);
+  });
+
+  it('rewrites Opus SDP fmtp accurately across presets', () => {
+    const sdp =
+      'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\n';
+    const lan = rewriteSdpOpusFmtp(sdp, 'ultraLowLan');
+    expect(lan).toContain('minptime=10;ptime=10;useinbandfec=1;stereo=0');
+    expect(lan).toContain('maxaveragebitrate=48000');
+
+    const music = rewriteSdpOpusFmtp(sdp, 'musicHiFi');
+    expect(music).toContain('useinbandfec=0;stereo=1;sprop-stereo=1');
+    expect(music).toContain('maxaveragebitrate=128000');
+  });
+});

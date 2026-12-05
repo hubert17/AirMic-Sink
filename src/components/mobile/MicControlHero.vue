@@ -1,0 +1,92 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import { Mic, MicOff, Square } from '@lucide/vue';
+import { useAudioMeter } from '@/composables/useAudioMeter';
+import { useMobileStore } from '@/stores/mobileStore';
+
+const store = useMobileStore();
+const vuCanvas = ref<HTMLCanvasElement | null>(null);
+const localVu = computed(() => (store.muted ? 0 : store.localVu));
+
+useAudioMeter(vuCanvas, localVu, '#10b981');
+
+function onMainTap() {
+  if (store.pushToTalk) return;
+  store.setMuted(!store.muted);
+}
+
+function onPttDown() {
+  if (!store.pushToTalk) return;
+  store.setMuted(false);
+}
+
+function onPttUp() {
+  if (!store.pushToTalk) return;
+  store.setMuted(true);
+}
+</script>
+
+<template>
+  <section class="flex flex-col items-center gap-4 rounded-3xl border border-white/8 bg-zinc-900/75 p-6">
+    <div class="flex w-full items-center justify-between text-xs text-zinc-400">
+      <span class="font-medium uppercase tracking-wider">
+        {{ store.isTestMode ? 'Loopback Test Active' : 'Live Microphone' }}
+      </span>
+      <button
+        type="button"
+        class="rounded-lg border px-2.5 py-1 text-[11px] font-medium transition"
+        :class="
+          store.pushToTalk
+            ? 'border-violet-500/40 bg-violet-500/15 text-violet-200'
+            : 'border-white/10 bg-zinc-950 text-zinc-400'
+        "
+        @click="
+          store.pushToTalk = !store.pushToTalk;
+          store.setMuted(store.pushToTalk);
+        "
+      >
+        {{ store.pushToTalk ? 'Mode: Push-to-Talk' : 'Mode: Tap-to-Mute' }}
+      </button>
+    </div>
+
+    <!-- Giant thumb-friendly Mute / PTT button -->
+    <button
+      type="button"
+      class="relative flex h-36 w-36 select-none flex-col items-center justify-center rounded-full border-2 transition-transform active:scale-95"
+      :class="
+        store.muted
+          ? 'border-rose-500/50 bg-rose-500/15 text-rose-200 shadow-[0_0_35px_rgba(244,63,94,0.2)]'
+          : 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200 shadow-[0_0_40px_rgba(16,185,129,0.25)]'
+      "
+      @click="onMainTap"
+      @pointerdown="onPttDown"
+      @pointerup="onPttUp"
+      @pointercancel="onPttUp"
+      @pointerleave="onPttUp"
+    >
+      <component :is="store.muted ? MicOff : Mic" class="h-11 w-11" />
+      <span class="mt-2 text-xs font-semibold tracking-wide">
+        {{
+          store.pushToTalk
+            ? store.muted
+              ? 'HOLD TO TALK'
+              : 'TRANSMITTING'
+            : store.muted
+              ? 'MUTED'
+              : 'LIVE'
+        }}
+      </span>
+    </button>
+
+    <canvas ref="vuCanvas" width="320" height="8" class="h-2 w-full rounded-full" />
+
+    <button
+      type="button"
+      class="inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-rose-500/35 bg-rose-500/15 py-3 text-sm font-semibold text-rose-200 transition hover:bg-rose-500/25"
+      @click="store.stopStream()"
+    >
+      <Square class="h-4 w-4 fill-current" />
+      <span>Stop {{ store.isTestMode ? 'Loopback Test' : 'Stream' }}</span>
+    </button>
+  </section>
+</template>

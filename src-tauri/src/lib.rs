@@ -1,0 +1,615 @@
+mod config;
+mod logging;
+mod tray;
+
+use airmic_audio::macos::coreaudio::{
+    CoreAudioVirtualSink, CoreAudioVirtualSource, DeviceChangeWatcher, enumerate_virtual_devices,
+    sanitize_routing_selection, select_default_routing,
+};
+use airmic_audio::macos::driver_setup::{
+    BLACKHOLE_DOWNLOAD_URL, DriverSetupStatus, check_driver_setup_status,
+    install_blackhole_via_brew,
+};
+use airmic_audio::test_tone::SineWaveTestRunner;
+use airmic_audio::{
+    AudioRuntimeControls, AudioSink, AudioSource, DspSettings, VirtualAudioDevice,
+};
+use airmic_protocol::{ReceiverTelemetrySnapshot, TurnConfig};
+use airmic_rtc::{
+    ReceiverEngineConfig, ReceiverEngineHandle, SessionState, build_telemetry_snapshot,
+};
+use airmic_server::ice_endpoint::resolve_ice_servers;
+use airmic_server::ws_hub::InProcessSignalingBridge;
+use airmic_server::{EmbeddedServerHandle, ServerConfig};
+use config::{
+    PersistedConfig, PersistedSecrets, app_support_dir, generate_passcode, load_config,
+    load_or_create_secrets, save_config, save_secrets,
+};
+use logging::{LogBuffer, UiLogEntry, init_logging};
+use parking_lot::Mutex;
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_opener::OpenerExt;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppStateSnapshot {
+    pub server_running: bool,
+    pub server_addr: String,
+    pub session_status: String,
+    pub active_preset: Option<String>,
+    pub muted: bool,
+    pub test_tone_active: bool,
+    pub config: PersistedConfig,
+    pub stream_passcode: String,
+    pub has_turn_secret: bool,
+    pub magic_link: String,
+    pub orbstack_origin: String,
+    pub virtual_devices: Vec<VirtualAudioDevice>,
+    pub driver_status: DriverSetupStatus,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetryEventPayload {
+    pub session_status: String,
+    pub server_running: bool,
+    pub muted: bool,
+    pub telemetry: ReceiverTelemetrySnapshot,
+}
+
+pub struct AppState {
+    pub controls: Arc<AudioRuntimeControls>,
+    pub config: Mutex<PersistedConfig>,
+    pub secrets: Mutex<PersistedSecrets>,
+    pub virtual_devices: Mutex<Vec<VirtualAudioDevice>>,
+    pub logs: LogBuffer,
+    pub logs_dir: PathBuf,
+    server_handle: tokio::sync::Mutex<Option<EmbeddedServerHandle>>,
+    rtc_handle: Mutex<Option<ReceiverEngineHandle>>,
+    sine_test: Mutex<Option<SineWaveTestRunner>>,
+}
+
+impl AppState {
+    pub fn is_server_running(&self) -> bool {
+        self.server_handle
+            .try_lock()
+            .map(|g| g.is_some())
+            .unwrap_or(true)
+    }
+
+    pub fn stop_440hz_test(&self) {
+        if let Some(mut runner) = self.sine_test.lock().take() {
+            runner.stop();
+        }
+    }
+
+    pub async fn start_server(&self) -> Result<(), String> {
+        let mut srv_guard = self.server_handle.lock().await;
+        if srv_guard.is_some() {
+            return Ok(());
+        }
+
+        self.stop_440hz_test();
+
+        let cfg = self.config.lock().clone();
+        let secrets = self.secrets.lock().clone();
+
+        let Some(output_uid) = cfg.output_sink_uid.clone() else {
+            return Err("No virtual audio output sink selected. Install BlackHole 2ch first.".to_string());
+        };
+
+        let ice_servers = resolve_ice_servers(&cfg.turn, &secrets.turn_secret).await;
+        let (bridge, sig_rx) = InProcessSignalingBridge::new();
+        let bridge = Arc::new(bridge);
+
+        let srv = EmbeddedServerHandle::start(
+            ServerConfig {
+                port: cfg.server_port,
+                bind_all_interfaces: cfg.bind_all_interfaces,
+                passcode: secrets.stream_passcode.clone(),
+                turn: cfg.turn.clone(),
+                turn_secret: secrets.turn_secret.clone(),
+            },
+            bridge.clone(),
+        )
+        .await
+        .map_err(|e| format!("Failed starting server on port {}: {e}", cfg.server_port))?;
+
+        let ctrl_for_sink = self.controls.clone();
+        let ctrl_for_src = self.controls.clone();
+        let rtc = ReceiverEngineHandle::start(
+            bridge,
+            sig_rx,
+            self.controls.clone(),
+            ReceiverEngineConfig {
+                output_sink_uid: Some(output_uid),
+                input_capture_uid: cfg.input_capture_uid.clone(),
+                logs_dir: self.logs_dir.clone(),
+                ice_servers,
+                sink_factory: Arc::new(move |_| {
+                    Ok(Box::new(CoreAudioVirtualSink::new(ctrl_for_sink.clone()))
+                        as Box<dyn AudioSink>)
+                }),
+                source_factory: Some(Arc::new(move |_| {
+                    Ok(Box::new(CoreAudioVirtualSource::new(ctrl_for_src.clone()))
+                        as Box<dyn AudioSource>)
+                })),
+            },
+        );
+
+        *self.rtc_handle.lock() = Some(rtc);
+        *srv_guard = Some(srv);
+        Ok(())
+    }
+
+    pub async fn stop_server(&self) {
+        if let Some(rtc) = self.rtc_handle.lock().take() {
+            rtc.stop();
+        }
+        let mut srv_guard = self.server_handle.lock().await;
+        if let Some(mut srv) = srv_guard.take() {
+            srv.stop();
+        }
+        self.controls.reset_session_stats();
+    }
+
+    pub fn snapshot(&self) -> AppStateSnapshot {
+        let cfg = self.config.lock().clone();
+        let secrets = self.secrets.lock().clone();
+        let devices = self.virtual_devices.lock().clone();
+
+        let (server_running, server_addr) = match self.server_handle.try_lock() {
+            Ok(guard) => match guard.as_ref() {
+                Some(srv) => (true, format!("http://{}", srv.local_addr)),
+                None => (
+                    false,
+                    format!(
+                        "http://{}:{}",
+                        if cfg.bind_all_interfaces {
+                            "0.0.0.0"
+                        } else {
+                            "127.0.0.1"
+                        },
+                        cfg.server_port
+                    ),
+                ),
+            },
+            Err(_) => (true, format!("http://127.0.0.1:{}", cfg.server_port)),
+        };
+
+        let (session_status, active_preset) = match self.rtc_handle.lock().as_ref() {
+            Some(rtc) => match rtc.state() {
+                SessionState::Stopped => ("Stopped".to_string(), None),
+                SessionState::WaitingForClient => ("Waiting for Phone".to_string(), None),
+                SessionState::Connected(p) => (
+                    format!("Streaming · {}", p.label()),
+                    Some(p.label().to_string()),
+                ),
+            },
+            None => (
+                if server_running {
+                    "Waiting for Phone".to_string()
+                } else {
+                    "Idle".to_string()
+                },
+                None,
+            ),
+        };
+
+        let base_url = if cfg.public_tunnel_url.trim().is_empty() {
+            format!("http://127.0.0.1:{}", cfg.server_port)
+        } else {
+            cfg.public_tunnel_url.trim().trim_end_matches('/').to_string()
+        };
+        let magic_link = format!("{base_url}/#key={}", secrets.stream_passcode);
+        let orbstack_origin = format!("http://host.docker.internal:{}", cfg.server_port);
+
+        AppStateSnapshot {
+            server_running,
+            server_addr,
+            session_status,
+            active_preset,
+            muted: self.controls.is_mute_incoming(),
+            test_tone_active: self.sine_test.lock().is_some(),
+            config: cfg,
+            stream_passcode: secrets.stream_passcode,
+            has_turn_secret: !secrets.turn_secret.trim().is_empty(),
+            magic_link,
+            orbstack_origin,
+            virtual_devices: devices,
+            driver_status: check_driver_setup_status(),
+        }
+    }
+}
+
+#[tauri::command]
+fn get_app_state(state: tauri::State<'_, AppState>) -> AppStateSnapshot {
+    state.snapshot()
+}
+
+#[tauri::command]
+async fn start_server(state: tauri::State<'_, AppState>) -> Result<AppStateSnapshot, String> {
+    state.start_server().await?;
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+async fn stop_server(state: tauri::State<'_, AppState>) -> Result<AppStateSnapshot, String> {
+    state.stop_server().await;
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+async fn update_server_settings(
+    port: u16,
+    bind_all_interfaces: bool,
+    public_tunnel_url: String,
+    auto_start_server: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<AppStateSnapshot, String> {
+    let was_running = state.is_server_running();
+    let restart_needed = {
+        let mut cfg = state.config.lock();
+        let changed_bind = cfg.server_port != port || cfg.bind_all_interfaces != bind_all_interfaces;
+        cfg.server_port = port.max(1024);
+        cfg.bind_all_interfaces = bind_all_interfaces;
+        cfg.public_tunnel_url = public_tunnel_url.trim().to_string();
+        cfg.auto_start_server = auto_start_server;
+        save_config(&cfg);
+        changed_bind
+    };
+
+    if was_running && restart_needed {
+        state.stop_server().await;
+        state.start_server().await?;
+    }
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+async fn regenerate_passcode(state: tauri::State<'_, AppState>) -> Result<AppStateSnapshot, String> {
+    let new_code = generate_passcode();
+    {
+        let mut sec = state.secrets.lock();
+        sec.stream_passcode = new_code.clone();
+        save_secrets(&sec);
+    }
+    if let Some(srv) = state.server_handle.lock().await.as_ref() {
+        srv.update_passcode(new_code);
+    }
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+async fn set_custom_passcode(
+    passcode: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<AppStateSnapshot, String> {
+    let trimmed = passcode.trim().to_string();
+    if trimmed.len() < 4 {
+        return Err("Passcode must be at least 4 characters.".to_string());
+    }
+    {
+        let mut sec = state.secrets.lock();
+        sec.stream_passcode = trimmed.clone();
+        save_secrets(&sec);
+    }
+    if let Some(srv) = state.server_handle.lock().await.as_ref() {
+        srv.update_passcode(trimmed);
+    }
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+fn rescan_virtual_devices(state: tauri::State<'_, AppState>) -> AppStateSnapshot {
+    let updated = enumerate_virtual_devices();
+    {
+        let mut cfg = state.config.lock();
+        let prev_empty = state.virtual_devices.lock().is_empty();
+        let routing = if prev_empty && !updated.is_empty() {
+            select_default_routing(&updated)
+        } else {
+            sanitize_routing_selection(
+                &updated,
+                cfg.output_sink_uid.as_deref(),
+                cfg.input_capture_uid.as_deref(),
+            )
+        };
+        cfg.output_sink_uid = routing.output_sink_uid;
+        cfg.input_capture_uid = routing.input_capture_uid;
+        cfg.has_saved_routing = true;
+        save_config(&cfg);
+    }
+    *state.virtual_devices.lock() = updated;
+    state.snapshot()
+}
+
+#[tauri::command]
+async fn set_audio_routing(
+    output_sink_uid: Option<String>,
+    input_capture_uid: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<AppStateSnapshot, String> {
+    let devices = state.virtual_devices.lock().clone();
+    let sanitized = sanitize_routing_selection(
+        &devices,
+        output_sink_uid.as_deref(),
+        input_capture_uid.as_deref(),
+    );
+    {
+        let mut cfg = state.config.lock();
+        cfg.output_sink_uid = sanitized.output_sink_uid;
+        cfg.input_capture_uid = sanitized.input_capture_uid;
+        cfg.has_saved_routing = true;
+        save_config(&cfg);
+    }
+    if state.is_server_running() {
+        state.stop_server().await;
+        state.start_server().await?;
+    }
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+async fn install_blackhole(state: tauri::State<'_, AppState>) -> Result<AppStateSnapshot, String> {
+    tokio::task::spawn_blocking(install_blackhole_via_brew)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+
+    Ok(rescan_virtual_devices(state))
+}
+
+#[tauri::command]
+fn open_blackhole_download(app: AppHandle) -> Result<(), String> {
+    app.opener()
+        .open_url(BLACKHOLE_DOWNLOAD_URL, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_mute(muted: bool, state: tauri::State<'_, AppState>) -> bool {
+    state.controls.set_mute_incoming(muted);
+    muted
+}
+
+#[tauri::command]
+fn set_output_gain(gain_pct: f32, state: tauri::State<'_, AppState>) -> f32 {
+    let clamped = gain_pct.clamp(0.0, 150.0);
+    state.controls.set_output_gain(clamped / 100.0);
+    let mut cfg = state.config.lock();
+    cfg.output_gain_pct = clamped;
+    save_config(&cfg);
+    clamped
+}
+
+#[tauri::command]
+fn set_dsp_settings(dsp: DspSettings, state: tauri::State<'_, AppState>) -> DspSettings {
+    state.controls.set_dsp_settings(dsp);
+    let mut cfg = state.config.lock();
+    cfg.dsp = dsp;
+    save_config(&cfg);
+    dsp
+}
+
+#[tauri::command]
+async fn set_turn_settings(
+    turn: TurnConfig,
+    turn_secret: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<AppStateSnapshot, String> {
+    {
+        let mut cfg = state.config.lock();
+        cfg.turn = turn.clone();
+        save_config(&cfg);
+    }
+    let resolved_secret = {
+        let mut sec = state.secrets.lock();
+        if let Some(new_sec) = turn_secret {
+            sec.turn_secret = new_sec.trim().to_string();
+            save_secrets(&sec);
+        }
+        sec.turn_secret.clone()
+    };
+
+    if let Some(srv) = state.server_handle.lock().await.as_ref() {
+        srv.update_turn(turn, resolved_secret);
+    }
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+async fn toggle_440hz_test(state: tauri::State<'_, AppState>) -> Result<AppStateSnapshot, String> {
+    if let Some(mut active) = state.sine_test.lock().take() {
+        active.stop();
+        return Ok(state.snapshot());
+    }
+
+    if state.is_server_running() {
+        state.stop_server().await;
+    }
+
+    let output_uid = state
+        .config
+        .lock()
+        .output_sink_uid
+        .clone()
+        .ok_or_else(|| "No virtual output sink selected.".to_string())?;
+
+    let sink = Box::new(CoreAudioVirtualSink::new(state.controls.clone()));
+    let runner = SineWaveTestRunner::start(sink, &output_uid, state.controls.clone())
+        .map_err(|e| format!("Failed starting 440 Hz test: {e}"))?;
+    *state.sine_test.lock() = Some(runner);
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+fn run_latency_probe(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    if let Some(rtc) = state.rtc_handle.lock().as_ref() {
+        rtc.trigger_acoustic_latency_probe();
+        Ok(())
+    } else {
+        Err("Connect a mobile client first to measure end-to-end acoustic latency.".to_string())
+    }
+}
+
+#[tauri::command]
+fn get_logs(state: tauri::State<'_, AppState>) -> Vec<UiLogEntry> {
+    state.logs.snapshot()
+}
+
+#[tauri::command]
+fn clear_logs(state: tauri::State<'_, AppState>) {
+    state.logs.clear();
+}
+
+#[tauri::command]
+fn open_logs_folder(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let path = state.logs_dir.to_string_lossy().to_string();
+    app.opener().open_path(path, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let support_dir = app_support_dir();
+    let logs_dir = support_dir.join("logs");
+    let (logs, _log_guard) = init_logging(logs_dir.clone());
+
+    let mut cfg = load_config();
+    let secrets = load_or_create_secrets();
+
+    let controls = Arc::new(AudioRuntimeControls::new());
+    controls.set_output_gain(cfg.output_gain_pct / 100.0);
+    controls.set_dsp_settings(cfg.dsp);
+
+    let devices = enumerate_virtual_devices();
+    let routing = if cfg.has_saved_routing {
+        sanitize_routing_selection(
+            &devices,
+            cfg.output_sink_uid.as_deref(),
+            cfg.input_capture_uid.as_deref(),
+        )
+    } else {
+        select_default_routing(&devices)
+    };
+    cfg.output_sink_uid = routing.output_sink_uid;
+    cfg.input_capture_uid = routing.input_capture_uid;
+    save_config(&cfg);
+
+    let auto_start = cfg.auto_start_server && cfg.output_sink_uid.is_some();
+    let shortcut_str = cfg.global_mute_shortcut.clone();
+
+    let app_state = AppState {
+        controls,
+        config: Mutex::new(cfg),
+        secrets: Mutex::new(secrets),
+        virtual_devices: Mutex::new(devices),
+        logs,
+        logs_dir,
+        server_handle: tokio::sync::Mutex::new(None),
+        rtc_handle: Mutex::new(None),
+        sine_test: Mutex::new(None),
+    };
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        let state = app.state::<AppState>();
+                        let next = !state.controls.is_mute_incoming();
+                        state.controls.set_mute_incoming(next);
+                        let _ = app.emit("airmic://mute-changed", next);
+                    }
+                })
+                .build(),
+        )
+        .manage(app_state)
+        .setup(move |app| {
+            tray::setup_tray(app.handle())?;
+
+            if let Err(err) = app.global_shortcut().register(shortcut_str.as_str()) {
+                tracing::warn!("Could not register global mute shortcut '{shortcut_str}': {err}");
+            }
+
+            // Auto-start embedded server + WebRTC receiver if virtual sink is ready
+            if auto_start {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let st = handle.state::<AppState>();
+                    if let Err(err) = st.start_server().await {
+                        tracing::warn!("Auto-start skipped: {err}");
+                    }
+                    let _ = handle.emit("airmic://state-dirty", ());
+                });
+            }
+
+            // Background 30Hz telemetry + CoreAudio hotplug device watcher
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let watcher = DeviceChangeWatcher::new();
+                let mut tick = tokio::time::interval(Duration::from_millis(33));
+                loop {
+                    tick.tick().await;
+                    if watcher.take_dirty() {
+                        let updated = enumerate_virtual_devices();
+                        let st = handle.state::<AppState>();
+                        *st.virtual_devices.lock() = updated;
+                        let _ = handle.emit("airmic://devices-changed", ());
+                    }
+                    let st = handle.state::<AppState>();
+                    let snap = build_telemetry_snapshot(&st.controls, 0.0, String::new());
+                    let state_snap = st.snapshot();
+                    let _ = handle.emit(
+                        "airmic://telemetry",
+                        TelemetryEventPayload {
+                            session_status: state_snap.session_status,
+                            server_running: state_snap.server_running,
+                            muted: state_snap.muted,
+                            telemetry: snap,
+                        },
+                    );
+                }
+            });
+
+            Ok(())
+        })
+        .on_window_event(|win, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let st = win.app_handle().state::<AppState>();
+                if st.is_server_running() || st.sine_test.lock().is_some() {
+                    api.prevent_close();
+                    let _ = win.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_app_state,
+            start_server,
+            stop_server,
+            update_server_settings,
+            regenerate_passcode,
+            set_custom_passcode,
+            rescan_virtual_devices,
+            set_audio_routing,
+            install_blackhole,
+            open_blackhole_download,
+            set_mute,
+            set_output_gain,
+            set_dsp_settings,
+            set_turn_settings,
+            toggle_440hz_test,
+            run_latency_probe,
+            get_logs,
+            clear_logs,
+            open_logs_folder,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running AirMic Tauri application");
+}

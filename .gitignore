@@ -1,0 +1,27 @@
+# Rust / Cargo
+target/
+Cargo.lock
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Tauri
+src-tauri/gen/
+src-tauri/target/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# Logs & Secrets
+logs/
+*.log
+.secrets.json
+loopback_test.wav

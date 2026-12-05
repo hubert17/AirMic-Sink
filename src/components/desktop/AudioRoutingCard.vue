@@ -1,0 +1,162 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import { Activity, Mic, MicOff, RefreshCw, Volume2, Waves } from '@lucide/vue';
+import { useAudioMeter } from '@/composables/useAudioMeter';
+import { useDesktopStore } from '@/stores/desktopStore';
+
+const store = useDesktopStore();
+const inMeterCanvas = ref<HTMLCanvasElement | null>(null);
+const outMeterCanvas = ref<HTMLCanvasElement | null>(null);
+
+const incomingVu = computed(() => store.telemetry.incomingVu);
+const outgoingVu = computed(() => store.telemetry.outgoingVu);
+
+useAudioMeter(inMeterCanvas, incomingVu, '#10b981');
+useAudioMeter(outMeterCanvas, outgoingVu, '#38bdf8');
+
+const outputDevices = computed(() =>
+  (store.state?.virtualDevices ?? []).filter((d) => d.outputChannels > 0),
+);
+
+const inputDevices = computed(() => {
+  const outUid = store.state?.config.outputSinkUid;
+  const outName = outputDevices.value.find((d) => d.uid === outUid)?.name.toLowerCase();
+  return (store.state?.virtualDevices ?? []).filter(
+    (d) =>
+      d.inputChannels > 0 &&
+      d.uid !== outUid &&
+      (!outName || d.name.trim().toLowerCase() !== outName.trim()),
+  );
+});
+
+const selectedOutName = computed(
+  () => outputDevices.value.find((d) => d.uid === store.state?.config.outputSinkUid)?.name ?? '—',
+);
+
+function onOutputChange(ev: Event) {
+  const uid = (ev.target as HTMLSelectElement).value || null;
+  void store.setRouting(uid, store.state?.config.inputCaptureUid ?? null);
+}
+
+function onInputChange(ev: Event) {
+  const uid = (ev.target as HTMLSelectElement).value || null;
+  void store.setRouting(store.state?.config.outputSinkUid ?? null, uid);
+}
+</script>
+
+<template>
+  <section class="rounded-2xl border border-white/8 bg-zinc-900/75 p-5">
+    <div class="flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2">
+        <Waves class="h-4 w-4 text-emerald-400" />
+        <h2 class="text-sm font-semibold text-zinc-100">Virtual Audio Routing &amp; Levels</h2>
+      </div>
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-zinc-800/80 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+          @click="store.rescanDevices()"
+        >
+          <RefreshCw class="h-3 w-3" />
+          <span>Rescan</span>
+        </button>
+        <button
+          type="button"
+          :disabled="!store.state?.config.outputSinkUid"
+          class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-40"
+          :class="
+            store.state?.testToneActive
+              ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+              : 'border-white/10 bg-zinc-800/80 text-zinc-300 hover:bg-zinc-800'
+          "
+          @click="store.toggle440HzTest()"
+        >
+          <Activity class="h-3 w-3" />
+          <span>{{ store.state?.testToneActive ? 'Stop 440 Hz' : '440 Hz Sink Test' }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="mt-4 grid gap-4 md:grid-cols-2">
+      <!-- Virtual Mic Output -->
+      <div class="space-y-2 rounded-xl border border-white/8 bg-zinc-950/60 p-3.5">
+        <label class="block text-xs font-medium text-zinc-300">
+          Virtual Mic Sink (Mobile Mic → Mac)
+          <select
+            :value="store.state?.config.outputSinkUid ?? ''"
+            class="mt-1.5 w-full rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-100 outline-none focus:border-violet-500"
+            @change="onOutputChange"
+          >
+            <option v-if="outputDevices.length === 0" value="">No virtual sink found</option>
+            <option v-for="d in outputDevices" :key="d.uid" :value="d.uid">
+              {{ d.name }} · {{ Math.round(d.sampleRate / 1000) }} kHz
+            </option>
+          </select>
+        </label>
+        <p class="text-[11px] text-zinc-500">
+          In Teams / Zoom, select <span class="text-zinc-300">{{ selectedOutName }}</span> as
+          Microphone.
+        </p>
+        <canvas ref="inMeterCanvas" width="320" height="8" class="h-2 w-full rounded-full" />
+      </div>
+
+      <!-- Optional Return Audio Capture -->
+      <div class="space-y-2 rounded-xl border border-white/8 bg-zinc-950/60 p-3.5">
+        <label class="block text-xs font-medium text-zinc-300">
+          Return Audio Capture (Meeting → Phone)
+          <select
+            :value="store.state?.config.inputCaptureUid ?? ''"
+            class="mt-1.5 w-full rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-100 outline-none focus:border-violet-500"
+            @change="onInputChange"
+          >
+            <option value="">None (RecvOnly — normal Mac speakers)</option>
+            <option v-for="d in inputDevices" :key="d.uid" :value="d.uid">
+              {{ d.name }} · {{ Math.round(d.sampleRate / 1000) }} kHz
+            </option>
+          </select>
+        </label>
+        <p class="text-[11px] text-zinc-500">
+          Requires a second virtual bus (e.g. BlackHole 16ch). Never routes to same bus.
+        </p>
+        <canvas ref="outMeterCanvas" width="320" height="8" class="h-2 w-full rounded-full" />
+      </div>
+    </div>
+
+    <!-- Gain & Mute Controls -->
+    <div class="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/8 bg-zinc-950/50 px-4 py-3">
+      <div class="flex min-w-[220px] flex-1 items-center gap-3">
+        <Volume2 class="h-4 w-4 text-zinc-400" />
+        <span class="text-xs text-zinc-300">Gain</span>
+        <input
+          type="range"
+          min="0"
+          max="150"
+          step="1"
+          :value="store.state?.config.outputGainPct ?? 100"
+          class="flex-1 cursor-pointer"
+          @input="store.setOutputGain(Number(($event.target as HTMLInputElement).value))"
+        />
+        <span class="w-11 text-right font-mono text-xs tabular-nums text-zinc-200">
+          {{ Math.round(store.state?.config.outputGainPct ?? 100) }}%
+        </span>
+      </div>
+
+      <button
+        type="button"
+        class="inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition"
+        :class="
+          store.state?.muted
+            ? 'border-rose-500/40 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+            : 'border-white/10 bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
+        "
+        @click="store.setMute(!store.state?.muted)"
+      >
+        <component :is="store.state?.muted ? MicOff : Mic" class="h-3.5 w-3.5" />
+        <span>{{ store.state?.muted ? 'Unmute Mic' : 'Mute Mic' }}</span>
+        <kbd class="rounded bg-zinc-950/80 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+          ⌘⇧M
+        </kbd>
+      </button>
+    </div>
+  </section>
+</template>

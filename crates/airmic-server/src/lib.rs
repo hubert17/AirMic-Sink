@@ -1,0 +1,281 @@
+pub mod auth;
+pub mod ice_endpoint;
+pub mod static_assets;
+pub mod ws_hub;
+
+use crate::auth::{IpRateLimiter, extract_client_ip, verify_passcode};
+use crate::ice_endpoint::resolve_ice_servers;
+use crate::static_assets::serve_static_asset;
+use crate::ws_hub::{InProcessSignalingBridge, ws_handler};
+use airmic_protocol::TurnConfig;
+use anyhow::Result;
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use parking_lot::RwLock;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    pub port: u16,
+    pub bind_all_interfaces: bool,
+    pub passcode: String,
+    pub turn: TurnConfig,
+    pub turn_secret: String,
+}
+
+pub struct ServerState {
+    pub passcode: RwLock<String>,
+    pub turn: RwLock<TurnConfig>,
+    pub turn_secret: RwLock<String>,
+    pub rate_limiter: IpRateLimiter,
+    pub bridge: Arc<InProcessSignalingBridge>,
+}
+
+pub struct EmbeddedServerHandle {
+    pub local_addr: SocketAddr,
+    state: Arc<ServerState>,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+}
+
+impl EmbeddedServerHandle {
+    pub async fn start(
+        cfg: ServerConfig,
+        bridge: Arc<InProcessSignalingBridge>,
+    ) -> Result<Self> {
+        let host = if cfg.bind_all_interfaces {
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        } else {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        };
+        let bind_addr = SocketAddr::new(host, cfg.port);
+        let listener = TcpListener::bind(bind_addr).await?;
+        let local_addr = listener.local_addr()?;
+
+        let state = Arc::new(ServerState {
+            passcode: RwLock::new(cfg.passcode),
+            turn: RwLock::new(cfg.turn),
+            turn_secret: RwLock::new(cfg.turn_secret),
+            rate_limiter: IpRateLimiter::default(),
+            bridge,
+        });
+
+        let app = Router::new()
+            .route("/healthz", get(healthz_handler))
+            .route("/api/ice-servers", get(ice_servers_handler))
+            .route("/ws", get(ws_handler))
+            .fallback(serve_static_asset)
+            .with_state(state.clone());
+
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
+        tokio::spawn(async move {
+            tracing::info!("Embedded AirMic server listening on http://{local_addr}");
+            let server = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            });
+
+            if let Err(err) = server.await {
+                tracing::error!("Embedded AirMic server error: {err}");
+            }
+            tracing::info!("Embedded AirMic server stopped.");
+        });
+
+        Ok(Self {
+            local_addr,
+            state,
+            shutdown_tx: Some(shutdown_tx),
+        })
+    }
+
+    pub fn update_passcode(&self, passcode: String) {
+        *self.state.passcode.write() = passcode;
+    }
+
+    pub fn update_turn(&self, turn: TurnConfig, turn_secret: String) {
+        *self.state.turn.write() = turn;
+        *self.state.turn_secret.write() = turn_secret;
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(tx) = self.shutdown_tx.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl Drop for EmbeddedServerHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+async fn healthz_handler() -> Response {
+    let mut resp = (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "service": "airmic-sink",
+            "version": env!("CARGO_PKG_VERSION"),
+        })),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+async fn ice_servers_handler(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(state): State<Arc<ServerState>>,
+) -> Response {
+    let client_ip = extract_client_ip(&headers, peer);
+    if state.rate_limiter.is_blocked(client_ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, "Rate limited").into_response();
+    }
+
+    let provided = headers
+        .get("x-airmic-passcode")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let expected = state.passcode.read().clone();
+    if !verify_passcode(provided, &expected) {
+        state.rate_limiter.record_failure(client_ip);
+        return (StatusCode::UNAUTHORIZED, "Invalid passcode").into_response();
+    }
+
+    state.rate_limiter.clear_ip(client_ip);
+    let turn = state.turn.read().clone();
+    let turn_secret = state.turn_secret.read().clone();
+    let ice_servers = resolve_ice_servers(&turn, &turn_secret).await;
+
+    let mut resp = (StatusCode::OK, Json(serde_json::json!({ "iceServers": ice_servers }))).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use airmic_protocol::{AudioPreset, ClientToServerMessage, ServerToClientMessage};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::connect_async;
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    #[tokio::test]
+    async fn healthz_ice_auth_and_ws_signaling_roundtrip() {
+        let (bridge, mut to_rx) = InProcessSignalingBridge::new();
+        let bridge = Arc::new(bridge);
+
+        let srv = EmbeddedServerHandle::start(
+            ServerConfig {
+                port: 0,
+                bind_all_interfaces: false,
+                passcode: "ABCD-EFGH".to_string(),
+                turn: TurnConfig::default(),
+                turn_secret: String::new(),
+            },
+            bridge.clone(),
+        )
+        .await
+        .unwrap();
+
+        let base_http = format!("http://{}", srv.local_addr);
+        let client = reqwest::Client::new();
+
+        let h = client.get(format!("{base_http}/healthz")).send().await.unwrap();
+        assert_eq!(h.status(), 200);
+        assert_eq!(h.headers().get("cache-control").unwrap(), "no-store");
+
+        let unauth = client
+            .get(format!("{base_http}/api/ice-servers"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), 401);
+
+        let ok_ice = client
+            .get(format!("{base_http}/api/ice-servers"))
+            .header("x-airmic-passcode", "ABCD-EFGH")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_ice.status(), 200);
+        let body: serde_json::Value = ok_ice.json().await.unwrap();
+        assert!(!body["iceServers"].as_array().unwrap().is_empty());
+
+        // WS handshake + single client replacement test
+        let ws_url = format!("ws://{}/ws", srv.local_addr);
+        let (ws1, _) = connect_async(&ws_url).await.unwrap();
+        let (mut w1, mut r1) = ws1.split();
+        w1.send(WsMsg::Text(
+            serde_json::to_string(&ClientToServerMessage::Auth {
+                passcode: "ABCD-EFGH".to_string(),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+        let first = r1.next().await.unwrap().unwrap();
+        let parsed: ServerToClientMessage = serde_json::from_str(first.to_text().unwrap()).unwrap();
+        assert!(matches!(parsed, ServerToClientMessage::AuthOk { .. }));
+
+        // Offer forwarding into InProcessSignalingBridge
+        w1.send(WsMsg::Text(
+            serde_json::to_string(&ClientToServerMessage::Offer {
+                sdp: "v=0".to_string(),
+                preset: AudioPreset::StudioVoice,
+                is_test: false,
+                ice_restart: false,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let recv = to_rx.recv().await.unwrap();
+        assert!(matches!(recv, ClientToServerMessage::Offer { .. }));
+
+        // Second phone replaces first phone
+        let (ws2, _) = connect_async(&ws_url).await.unwrap();
+        let (mut w2, mut r2) = ws2.split();
+        w2.send(WsMsg::Text(
+            serde_json::to_string(&ClientToServerMessage::Auth {
+                passcode: "ABCD-EFGH".to_string(),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let ok2: ServerToClientMessage =
+            serde_json::from_str(r2.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert!(matches!(ok2, ServerToClientMessage::AuthOk { .. }));
+
+        let replaced_msg: ServerToClientMessage = loop {
+            match r1.next().await.unwrap().unwrap() {
+                WsMsg::Text(txt) => break serde_json::from_str(&txt).unwrap(),
+                WsMsg::Ping(_) | WsMsg::Pong(_) => continue,
+                other => panic!("Unexpected WS frame: {other:?}"),
+            }
+        };
+        assert!(matches!(replaced_msg, ServerToClientMessage::Replaced));
+    }
+}

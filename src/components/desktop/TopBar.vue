@@ -1,0 +1,85 @@
+<script setup lang="ts">
+import { Mic, Power, QrCode, Radio } from '@lucide/vue';
+import { useDesktopStore } from '@/stores/desktopStore';
+
+const store = useDesktopStore();
+</script>
+
+<template>
+  <header
+    class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/8 bg-zinc-900/75 px-5 py-3.5 backdrop-blur-xl"
+  >
+    <div class="flex items-center gap-3">
+      <div
+        class="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500/25 to-blue-500/20 ring-1 ring-violet-400/30"
+      >
+        <Mic class="h-5 w-5 text-violet-300" />
+      </div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="text-base font-semibold tracking-tight text-zinc-100">AirMic-Sink</h1>
+          <span
+            class="rounded-md bg-zinc-800/90 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400"
+          >
+            v2.0
+          </span>
+        </div>
+        <p class="text-xs text-zinc-400">
+          Apple Silicon CoreAudio Bridge · Embedded Tunnel Server
+        </p>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2.5">
+      <!-- Status Pill -->
+      <div
+        class="flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium"
+        :class="
+          store.state?.sessionStatus.startsWith('Streaming')
+            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+            : store.state?.serverRunning
+              ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+              : 'border-zinc-700/80 bg-zinc-800/70 text-zinc-400'
+        "
+      >
+        <span
+          class="h-2 w-2 rounded-full"
+          :class="
+            store.state?.sessionStatus.startsWith('Streaming')
+              ? 'animate-pulse bg-emerald-400'
+              : store.state?.serverRunning
+                ? 'bg-sky-400'
+                : 'bg-zinc-500'
+          "
+        />
+        <span>{{ store.state?.sessionStatus ?? 'Loading...' }}</span>
+      </div>
+
+      <!-- QR / Tunnel Pairing Button -->
+      <button
+        type="button"
+        class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-zinc-800/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-violet-400/40 hover:bg-zinc-800"
+        @click="store.pairingModalOpen = true"
+      >
+        <QrCode class="h-3.5 w-3.5 text-violet-300" />
+        <span>Pair / Tunnel</span>
+      </button>
+
+      <!-- Start / Stop Embedded Server -->
+      <button
+        type="button"
+        :disabled="store.busyAction || !store.state?.config.outputSinkUid"
+        class="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-45"
+        :class="
+          store.state?.serverRunning
+            ? 'border border-rose-500/30 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+            : 'bg-violet-600 text-white shadow-sm shadow-violet-950 hover:bg-violet-500'
+        "
+        @click="store.toggleServer()"
+      >
+        <component :is="store.state?.serverRunning ? Power : Radio" class="h-3.5 w-3.5" />
+        <span>{{ store.state?.serverRunning ? 'Stop Server' : 'Start Server' }}</span>
+      </button>
+    </div>
+  </header>
+</template>

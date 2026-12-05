@@ -1,0 +1,25 @@
+[package]
+name = "airmic-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+airmic-protocol = { path = "../airmic-protocol" }
+anyhow.workspace = true
+axum = { version = "0.8", features = ["ws", "macros"] }
+futures-util.workspace = true
+mime_guess = "2"
+parking_lot.workspace = true
+rand.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rust-embed = "8"
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tower-http = { version = "0.6", features = ["cors"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio-tungstenite = "0.26"

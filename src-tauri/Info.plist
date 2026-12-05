@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>AirMic accesses virtual audio input buses when routing meeting speaker audio back to your remote client.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>AirMic captures system or meeting application audio when bidirectional audio routing is enabled.</string>
+</dict>
+</plist>

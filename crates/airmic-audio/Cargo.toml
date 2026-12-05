@@ -1,0 +1,31 @@
+[package]
+name = "airmic-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+airmic-protocol = { path = "../airmic-protocol" }
+anyhow.workspace = true
+parking_lot.workspace = true
+rtrb.workspace = true
+serde.workspace = true
+tracing.workspace = true
+opus = "0.4"
+opusic-sys = { version = "0.7", features = ["bundled", "osce"] }
+rubato = "5.1"
+audioadapter = "5"
+audioadapter-buffers = "5"
+nnnoiseless = "0.5"
+hound = "3.5"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
+coreaudio-sys = "0.2"
+libc = "0.2"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString", "NSObject"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+wasapi = "0.28"
