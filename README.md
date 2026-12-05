@@ -1,98 +1,177 @@
-# AirMic-Sink v2.0.0
+# AirMic-Sink
 
-Ultra-low-latency WebRTC remote microphone bridge built with **Rust**, **Tauri v2**, **Vue 3**, and **Tailwind CSS v4**. Stream your phone's microphone over direct WebRTC to a virtual audio device on Apple Silicon macOS for Microsoft Teams, Zoom, Discord, or OBS — with an embedded desktop tunnel server and zero separate client app to install.
+An ultra-low latency, zero-compromise Remote Microphone Streaming Pipeline. `AirMic-Sink` v2 is a unified **Rust**, **Tauri v2**, and **Vue 3** desktop application and embedded web client designed to capture broadcast-grade voice from a mobile phone, traverse restrictive international networks, and inject the stream directly into a native virtual audio bus on your base machine.
+
+The resulting virtual device serves as an enterprise-grade hardware microphone source for platforms like **Microsoft Teams**, **Zoom**, **Discord**, and **OBS**, eliminating standalone signaling servers, high-overhead client runtimes, and generic streaming utilities.
 
 > [!NOTE]
-> Version `2.0.0` is a ground-up rewrite in Rust, Tauri, and Vue 3. The legacy `.NET 10` / Blazor / MudBlazor implementation is preserved on branch [`archive/v1-dotnet`](https://github.com/hubert17/AirMic-Sink/tree/archive/v1-dotnet).
+> Version `2.0.0` is a complete architectural rewrite in **Rust + Tauri v2 + Vue 3 + Tailwind CSS v4** (full dark mode). The legacy `.NET 10` / Blazor / MudBlazor / WASAPI codebase is preserved on branch [`archive/v1-dotnet`](https://github.com/hubert17/AirMic-Sink/tree/archive/v1-dotnet).
 
 ---
 
-## Key Features
+## 🌌 The Mission & Architectural Intent
 
-- **Unified Desktop + Embedded Server:** The Tauri desktop app houses both the low-latency CoreAudio receiver and an embedded Axum HTTP/WebSocket signaling server connected via in-process channels — no standalone server process or container required.
-- **Ultra-Low-Latency Apple Silicon Audio Pipeline:** Sequence-ordered adaptive jitter buffer, Opus (OSCE/FEC/PLC), PI clock-drift ASRC (`rubato`), toggleable Voice DSP (80 Hz Butterworth HPF, optional `nnnoiseless` RNNoise AI, 3:1 soft-knee compressor & −1 dBFS limiter), and 128-frame CoreAudio HAL `os_workgroup` real-time scheduling.
-- **4 WebRTC Audio Presets:** `Studio Voice` (48 kbps · 20 ms · FEC), `Ultra-Low` (48 kbps · 10 ms), `Travel Resilient` (24 kbps · CBR · OSCE), and `Music Hi-Fi` (128 kbps Stereo raw).
-- **Cloudflare Tunnel Ready (`cloudflared` in OrbStack/Docker or native):** Listens on `127.0.0.1:8443` by default (with an optional `0.0.0.0` bind toggle), sends 25s WebSocket keepalives, extracts `CF-Connecting-IP` for constant-time passcode rate limiting, and pairs phones via `#key=` URL hash-fragment QR codes.
-- **Optional Free STUN & Cloudflare Realtime TURN:** Uses free STUN by default for direct P2P media, with optional server-side Cloudflare Realtime TURN (or custom Coturn) credential minting.
-- **2-Way Meeting Return Audio (Optional):** Route meeting speaker audio (via a second virtual bus such as VB-Cable or BlackHole 16ch) back to your phone.
-- **Menu Bar Tray & Global Mute Hotkey:** Hide-on-close when the server is active and system-wide `⌘⇧M` mute toggle.
+When working remotely across international boundaries—often bound to unpredictable hotel Wi-Fi, complex symmetric NATs, and high-jitter residential ISP routings—joining critical corporate meetings with stable audio is a massive hurdle. Generic streaming apps favor heavy media buffering (introducing noticeable latency) or pile on bloated containers and heavy web runtimes.
 
----
+`AirMic-Sink` solves this by stripping away everything except the raw essentials needed for high-velocity, resilient voice processing—packing both the **CoreAudio receiver** and the **embedded signaling/PWA web server** into one native desktop binary.
 
-## Requirements
+### Project Pillars
 
-- **Mac:** macOS 12.0 (Monterey) or newer on **Apple Silicon** (`arm64`) *(Windows 11 `x64`/`ARM64` WASAPI support is planned for a later phase)*
-- **Virtual Audio Driver:** [**BlackHole 2ch**](https://existential.audio/blackhole/) (1-click install via Homebrew inside the app, or official `.pkg`)
-- **Optional 2-Way Return Audio:** A second virtual audio bus such as **VB-Cable** or **BlackHole 16ch**
-- **Remote Tunnel:** [**Cloudflare Tunnel (`cloudflared`)**](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) in OrbStack / Docker or running natively on macOS
-- **Mobile Client:** Modern iOS Safari or Android Chrome/Edge (supports PWA Home Screen installation)
+* **Zero-Overhead Native Plumbing:** Pure **Rust** audio/WebRTC engine paired with a **Tauri v2** desktop console and an ultra-lightweight **Vue 3** frontend embedded directly via `rust-embed` (~64 KB gzipped, zero external server binary or container needed).
+* **Direct Hardware Injection:** Feeds CoreAudio HAL at **128-frame (~2.67 ms)** quantum locked to **48,000 Hz** on Apple Silicon (`arm64`) using real-time `os_workgroup_t` / `QOS_CLASS_USER_INTERACTIVE` P-core scheduling and App Nap suppression—with **Windows 11 (`x64`/`ARM64`) WASAPI Exclusive Mode** structured cleanly behind the cross-platform trait boundary.
+* **Resilient Network Traversal:** Built specifically to survive aggressive hospitality firewalls via direct P2P WebRTC UDP, **Cloudflare Tunnel (`cloudflared`)** hardening, seamless **ICE Restart**, and optional **Cloudflare Realtime TURN** credential minting.
+* **Antigravity 2.0 Realization:** Fully realized and optimized using **Antigravity 2.0** principles to maintain deterministic memory behavior, zero-allocation audio callbacks, clean crate boundaries, and extreme resilience against jitter and packet loss.
 
 ---
 
-## Installation & Setup (macOS)
+## 🏗️ System Architecture
 
-1. Download **`AirMic_2.0.0_aarch64.dmg`** from [GitHub Releases](https://github.com/hubert17/AirMic-Sink/releases), open it, and drag **AirMic.app** into **`/Applications`**.
-2. **Clear macOS Gatekeeper Quarantine (Required Once):**
-   Because builds are not notarized with a paid Apple Developer ID certificate, run once in **Terminal**:
-   ```bash
-   xattr -cr /Applications/AirMic.app
-   ```
-3. **Install Virtual Audio Driver:**
-   Open **AirMic.app**. If **BlackHole 2ch** is missing, click **Install BlackHole 2ch** in the banner (or run `brew install --cask blackhole-2ch`), then click **Rescan**.
-4. **Point Cloudflare Tunnel (`cloudflared`) to AirMic:**
-   - **OrbStack / Docker `cloudflared`:** point your public hostname ingress to `http://host.docker.internal:8443` *(enable `Bind 0.0.0.0` in **Pair / Tunnel** if your container bridge does not forward loopback)*.
-   - **Native macOS `cloudflared`:** point your public hostname ingress to `http://127.0.0.1:8443`.
-   - Enter your public `https://...` URL under **Pair / Tunnel** and click **Save & Apply**.
-5. **Configure Microsoft Teams / Zoom / Discord:**
-   - Select **BlackHole 2ch** as your **Microphone**.
-   - *(Optional 2-way audio)* Choose **VB-Cable** (or **BlackHole 16ch**) under **Return Audio Capture** in AirMic, and set your call **Speaker** to that same device.
-6. **Pair Your Phone:**
-   Open **Pair / Tunnel**, scan the QR code on your phone (or visit your tunnel URL and enter the 8-character stream passcode), pick your phone mic/preset, and tap **Start Audio Stream**.
+Version 2 is organized as a modular Rust Cargo workspace + shared Vue 3 frontend:
+
+```text
+📁 AirMic-Sink/
+│
+├── 📁 crates/
+│   ├── 📁 airmic-protocol/    # Wire signaling, telemetry control frames, ICE/TURN types & 4 audio presets
+│   ├── 📁 airmic-audio/       # Adaptive jitter buffer, Opus (OSCE/FEC/PLC), Rubato PI-ASRC, DSP & CoreAudio HAL
+│   ├── 📁 airmic-rtc/         # webrtc 0.21 PeerConnection engine, Opus FMTP tuning, ICE Restart & return capture
+│   └── 📁 airmic-server/      # Embedded Axum 0.8 HTTP/WS hub (rust-embed client, rate limiter, Cloudflare TURN)
+│
+├── 📁 src-tauri/              # Tauri v2 macOS desktop shell, menu bar tray, ⌘⇧M hotkey & Overlay window controls
+├── 📁 src/                    # Full-dark-mode Vue 3 + Tailwind CSS v4 (Desktop Console + Embedded Mobile PWA)
+├── 📁 .github/workflows/      # Automated macOS Apple Silicon DMG release workflow (tauri-action)
+├── 📄 Cargo.toml              # Rust Edition 2024 workspace manifest
+└── 📄 package.json            # Vite 8 + Vue 3.5 + Vitest + Tauri v2 CLI
+```
+
+### The Data Flow Pipeline
+
+```text
+ [ Phone Mic / Mobile PWA ] ──(WSS Auth + SDP/ICE via OrbStack cloudflared :8443)──> [ Embedded Axum Hub ]
+             │                                                                                │
+             └────────────(P2P WebRTC UDP / Opus + Optional Cloudflare TURN)──────────────────▼
+                                                                                     [ airmic-rtc Engine ]
+                                                                                              │
+                                                                                     (Lock-Free rtrb Ring)
+                                                                                              ▼
+ [ MS Teams / Zoom / OBS ] <── [ BlackHole 2ch ] <── [ CoreAudio HAL (128f · os_workgroup) ] <── [ JitterBuf → Opus OSCE → PI-ASRC → Voice DSP ]
+             │
+             └──(Optional 2-Way Speaker Return via VB-Cable / BlackHole 16ch)───────────────> [ Phone Speaker ]
+```
 
 ---
 
-## Local Development
+## 🏎️ Engineering Blueprint & Latency Optimization
 
-### Prerequisites
-- **Node.js** 22+ & `npm`
-- **Rust** stable toolchain (Edition 2024)
-- **CMake** (`brew install cmake`, needed by bundled `opusic-sys` OSCE build)
-- Xcode Command Line Tools (`xcode-select --install`)
+To preserve deterministic real-time communication across unpredictable networks, the engine enforces specialized, lightweight constraints across all layers:
 
-### Commands
+### 1. Four WebRTC Audio Streaming Presets
+
+| Preset | Bitrate | Frame Size (`ptime`) | Channels | In-Band FEC | Browser DSP (`AEC / NS / AGC`) | Jitter Ceiling | Best Use Case |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **Studio Voice** *(Default)* | `48 kbps` VBR | `20 ms` | Mono (`1ch`) | On | `On / On / On` | `120 ms` | Recommended default for Teams / Zoom meetings |
+| **Ultra-Low (`ultraLowLan`)** | `48 kbps` VBR | `10 ms` | Mono (`1ch`) | On | `On / Off / On` | `80 ms` | Low-jitter home / office Wi-Fi |
+| **Travel Resilient** | `24 kbps` CBR | `20 ms` | Mono (`1ch`) | On *(OSCE C7)* | `On / On / On` | `150 ms` | Lossy hotel Wi-Fi, airport hotspots, roaming 5G |
+| **Music / Hi-Fi** | `128 kbps` VBR | `20 ms` | Stereo (`2ch`) | Off | `Off / Off / Off` | `180 ms` | Unfiltered raw audio, singing, instruments |
+
+### 2. Adaptive Jitter Buffer, Opus OSCE & Clock-Drift ASRC
+* **Codec Selection:** Locked to bundled **Opus (`opusic-sys` + OSCE)** at a unified **48,000 Hz** clock across mobile capture, RTP transport, and virtual bus playback.
+* **Sequence-Ordered Adaptive Playout:** Tracks arrival jitter using RFC 3550 EWMA, expands cleanly on bursty Wi-Fi up to the preset ceiling, contracts gradually during silence/VAD gaps, recovers missing frames via lookahead **In-Band FEC**, and caps **PLC** at 5 consecutive frames with smooth attenuation.
+* **PI-Controlled Clock-Drift ASRC (`rubato`):** Continuously matches your phone's hardware oscillator against CoreAudio's crystal clock (`±250–1000 ppm`) so long meetings stay slip-free without underruns or growing buffer latency.
+
+### 3. Real-Time Allocation-Free Voice DSP Chain
+
+| Stage | Added Latency | Apple Silicon CPU | Behavior |
+| :--- | :---: | :---: | :--- |
+| **80 Hz Butterworth High-Pass** *(Default ON)* | **`0 ms`** *(0 samples)* | `< 0.01%` of 1 core | Cuts desk vibration, AC hum, and breath plosives |
+| **3:1 Soft-Knee Compressor & Limiter** *(Default ON)* | **`0 ms`** *(0 samples)* | `< 0.05%` of 1 core | Evens speaking levels above `−18 dBFS` with `−1.0 dBFS` ceiling |
+| **RNNoise AI Denoiser** *(Optional — Default OFF)* | **`+10 ms`** *(480 samples)* | `~2–5%` of 1 core | Neural noise suppression (`nnnoiseless`); disable browser NS when active |
+| **Smooth 5 ms Cosine Mute Ramp** | `0 ms` overhead | Negligible | Clickless muting via UI or global **`⌘⇧M`** hotkey |
+
+### 4. Embedded Server, Network Traversal & Cloudflare Tunnel Hardening
+* **Zero-Hop Signaling Channel:** Embedded **Axum 0.8** HTTP + WebSocket hub bridged directly in-process to `airmic-rtc`—listening on **`127.0.0.1:8443`** by default (reached from **OrbStack** `cloudflared` via `http://host.docker.internal:8443`), with an optional **`Bind 0.0.0.0`** toggle and **startup port-conflict detection**.
+* **Cloudflare Tunnel Resilience:** Sends **25-second WebSocket Ping keepalives** to beat Cloudflare's 100-second idle timeout, sets `Cache-Control: no-store` / `X-Accel-Buffering: no`, exposes `/healthz`, and extracts `CF-Connecting-IP` / `X-Forwarded-For` for per-client brute-force rate limiting.
+* **Hash-Fragment Security & Single-Phone Arbitration:** Authenticates via constant-time `XXXX-XXXX` passcode on the first WebSocket frame (`subtle`), pairs phones via QR **`/#key=XXXX-XXXX`** links (keeping the secret out of server & Cloudflare access logs), and cleanly notifies/replaces an older phone session (`Replaced`).
+* **Transport Layer & Seamless ICE Restart:** Uses free STUN (`stun.cloudflare.com:3478` & `stun.l.google.com:19302`) for direct peer-to-peer UDP, with optional **Cloudflare Realtime TURN** (server-side credential minting so API tokens stay on the Mac) or **Custom Coturn**, plus automatic **ICE Restart** during Wi-Fi ↔ 5G handoffs without tearing down CoreAudio.
+
+### 5. Native OS Ingestion, Diagnostics & Loopback Protection
+* **macOS Apple Silicon (`CoreAudio HAL`):** Binds directly to virtual buses (`BlackHole 2ch`, `VB-Cable`, `BlackHole 16ch`) while strictly excluding physical speakers/mics and meeting-internal screen-share drivers. Enforces separate buses when **2-Way Return Audio** is active so meeting audio never feeds back into the mic sink.
+* **Live Engine Logs & Rolling File Logs:** Desktop UI provides a clean expandable **Live Engine Logs** drawer (stretching dynamically to fill remaining vertical space) filtered by `All / Info / Warn / Error`, backed by rolling daily logs in `~/Library/Application Support/AirMic/logs`.
+* **Built-In Diagnostics & Restricted Loopback Testing:** Includes a local **440 Hz Sink Test** for instant Teams/Zoom mic checks, a live **Acoustic Latency Probe**, and strict `_isTestMode` gating so upstream loopback audio is only active during intentional `Test` runs.
+* **Cross-Platform Roadmap:**
+  * **Phase 1 (Shipped — `v2.0.0`):** Unified macOS Apple Silicon app + embedded WebRTC server & Vue mobile PWA (`BlackHole 2ch` 1-click setup + optional 2-way return bus).
+  * **Phase 2 (Planned):** Driverless macOS **Core Audio Process Taps** (`AudioHardwareCreateProcessTap`) for capturing individual call apps without needing a second virtual audio driver.
+  * **Phase 3 (Planned):** **Windows 11 (`x64` & `ARM64`)** `wasapi` Exclusive Mode (`IAudioClient3`) sink + WASAPI Loopback capture.
+
+### 6. Embedded Full-Dark-Mode Mobile PWA Client
+* **Zero App Install:** Served directly from the desktop host over your HTTPS tunnel (~64 KB gzipped Vue 3 + Tailwind CSS v4 bundle) with installable PWA manifest & icons.
+* **Studio Phone Console:** KaraoCraft-style uppercase auto-hyphen passcode (`XXXX-XXXX`), Tap-to-Mute / Push-to-Talk giant ring, live 60 fps canvas VU meter, Bluetooth HFP/SCO narrowband mic warning, single-metric **`WebRTC / RTT / Jitter / Buffer`** tiles with `(i)` explainer popovers, Screen Wake Lock, and an OLED burn-in saver overlay.
+
+---
+
+## 📦 Download & Install (macOS Apple Silicon)
+
+1. Download **`AirMic_2.0.0_aarch64.dmg`** from [GitHub Releases](https://github.com/hubert17/AirMic-Sink/releases), open it, and drag **AirMic.app** into your **`/Applications`** folder.
+
+> [!IMPORTANT]
+> **macOS Gatekeeper Notice (Required Once Before First Launch)**
+>
+> Because `AirMic.app` is currently distributed without a paid Apple Developer ID notarization, macOS Gatekeeper may block the app after downloading via a browser with *"AirMic is damaged and can't be opened. You should move it to the Trash."*
+>
+> Run this command **once** in **Terminal** to clear the quarantine attribute:
+> ```bash
+> xattr -cr /Applications/AirMic.app
+> ```
+
+2. **One-Click Virtual Audio Driver Setup (`BlackHole 2ch`):**
+   Launch **AirMic.app**. If **BlackHole 2ch** is missing, click **Install BlackHole 2ch** in the setup banner (or install manually via `brew install --cask blackhole-2ch`), then click **Rescan**.
+3. **Wire Your Cloudflare Tunnel (`cloudflared`):**
+   * **OrbStack / Docker `cloudflared` (Recommended):** point your public hostname ingress to **`http://host.docker.internal:8443`** *(enable `Bind 0.0.0.0` in **Pair / Tunnel** if your container network bridge does not forward loopback)*.
+   * **Native macOS `cloudflared`:** point ingress to **`http://127.0.0.1:8443`**.
+   * Paste your public **`https://...`** tunnel URL in **Pair / Tunnel** → **Save & Apply**.
+4. **Verify Sink & Configure Teams / Zoom:**
+   * Click **440 Hz Sink Test** in `AirMic.app`, open Teams/Zoom → Audio Settings → select **BlackHole 2ch** as **Microphone**, and confirm a clean test tone before turning the test off.
+   * *(Optional 2-way return audio)* Select a second virtual bus (e.g., **VB-Cable** or **BlackHole 16ch**) under **Return Audio Capture**, and select that same device as **Speaker** in Teams/Zoom.
+5. **Pair Your Phone:**
+   Open **Pair / Tunnel** and scan the QR code with your phone (or open your tunnel URL and enter the 8-character passcode), then tap **Start Audio Stream**.
+
+---
+
+## 🛠️ Development & Verification Blueprint
+
+### System Requirements & Prerequisites
+
+| Requirement | Purpose | Installation |
+| :--- | :--- | :--- |
+| **macOS** | Desktop Host OS | Apple Silicon (`arm64`) macOS 12.0+ |
+| **Node.js** | Frontend tooling & Tauri CLI | `v22.x`+ (`brew install node`) |
+| **Rust & Cargo** | Audio/WebRTC/Axum backend (Edition 2024) | `rustup` stable toolchain |
+| **CMake** | Native build for bundled `opusic-sys` OSCE | `brew install cmake` |
+| **Virtual Audio Bus** | Virtual mic injection (+ optional return bus) | `brew install --cask blackhole-2ch` (+ optional VB-Cable) |
+
+### Local Commands
 
 ```bash
-# Install frontend dependencies
+# 1. Install frontend dependencies
 npm install
 
-# Run desktop Tauri window + Vite HMR dev server (proxies /ws, /api, /healthz -> 127.0.0.1:8443)
+# 2. Run desktop Tauri window + Vite HMR dev server (proxies /ws, /api, /healthz -> 127.0.0.1:8443)
 npm run tauri dev
 
-# Run frontend tests & build embedded web bundle (dist/)
+# 3. Run frontend unit tests & build embedded web client into dist/
 npm run test
 npm run build
 
-# Lint and test the Rust workspace (requires dist/ from npm run build)
+# 4. Lint & test the full Rust workspace (requires dist/ generated by npm run build)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# Build macOS .app bundle
+# 5. Build standalone macOS .app bundle
 npm run tauri build -- --target aarch64-apple-darwin --bundles app
 ```
 
 ---
 
-## Workspace Layout
-
-- `crates/airmic-protocol` — Wire signaling, telemetry control frames, ICE/TURN types, and audio preset definitions
-- `crates/airmic-audio` — Adaptive jitter buffer, Opus (OSCE/FEC/PLC), `rubato` clock-drift ASRC, Voice DSP chain, and CoreAudio HAL / driver setup
-- `crates/airmic-rtc` — `webrtc 0.21` PeerConnection engine, Opus FMTP negotiation, ICE Restart, and upstream return-audio capture
-- `crates/airmic-server` — Embedded Axum 0.8 server (`rust-embed` static client, constant-time auth + IP rate limiter, WebSocket keepalive hub)
-- `src-tauri` — Tauri v2 desktop runtime, tray icon, global mute shortcut, config persistence, and native macOS window controls
-- `src/` — Shared full-dark-mode Vue 3 + Tailwind CSS v4 frontend serving both the Desktop Console and Mobile WebRTC Client
-
----
-
-## License
+## 📄 License
 
 MIT © 2026 [hubert17 (Gabs)](LICENSE)
