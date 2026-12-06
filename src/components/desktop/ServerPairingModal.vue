@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { renderSVG } from 'uqr';
+import { encode } from 'uqr';
 import { Check, Copy, RefreshCw, X } from '@lucide/vue';
 import { useDesktopStore } from '@/stores/desktopStore';
 
@@ -12,6 +12,9 @@ const bindAll = ref(false);
 const tunnelUrl = ref('');
 const autoStart = ref(true);
 const copiedField = ref<string | null>(null);
+const savedNotice = ref(false);
+const portError = ref<string | null>(null);
+let backdropDownOutside = false;
 
 watch(
   () => store.pairingModalOpen,
@@ -19,6 +22,7 @@ watch(
     const dlg = dialogRef.value;
     if (!dlg) return;
     if (open) {
+      portError.value = null;
       if (store.state) {
         port.value = store.state.config.serverPort;
         bindAll.value = store.state.config.bindAllInterfaces;
@@ -32,10 +36,32 @@ watch(
   },
 );
 
-const qrSvg = computed(() => {
+const windowsServiceOrigin = computed(() => {
+  const activePort = store.state?.config.serverPort ?? port.value;
+  if (bindAll.value || store.state?.config.bindAllInterfaces) {
+    return `http://host.docker.internal:${activePort}`;
+  }
+  return `http://127.0.0.1:${activePort}`;
+});
+
+const displayedOrigin = computed(() =>
+  store.isWindows
+    ? windowsServiceOrigin.value
+    : (store.state?.orbstackOrigin ?? 'http://host.docker.internal:8443'),
+);
+
+const qrData = computed(() => {
   const link = store.state?.magicLink;
-  if (!link) return '';
-  return renderSVG(link, { border: 2, ecc: 'M' });
+  if (!link) return null;
+  const res = encode(link, { border: 2, ecc: 'M' });
+  let d = '';
+  for (let y = 0; y < res.size; y++) {
+    const row = res.data[y];
+    for (let x = 0; x < res.size; x++) {
+      if (row[x]) d += `M${x},${y}h1v1h-1z`;
+    }
+  }
+  return { viewBox: `0 0 ${res.size} ${res.size}`, path: d };
 });
 
 async function copyText(text: string, field: string) {
@@ -49,16 +75,37 @@ async function copyText(text: string, field: string) {
 }
 
 async function saveNetwork() {
-  await store.updateServerSettings(port.value, bindAll.value, tunnelUrl.value, autoStart.value);
+  portError.value = null;
+  const p = Number(port.value);
+  if (!Number.isInteger(p) || p < 1024 || p > 65535) {
+    portError.value = 'Port must be an integer between 1024 and 65535.';
+    return;
+  }
+  const ok = await store.updateServerSettings(p, bindAll.value, tunnelUrl.value, autoStart.value);
+  if (ok) {
+    savedNotice.value = true;
+    window.setTimeout(() => {
+      savedNotice.value = false;
+    }, 1800);
+  }
 }
 
-function handleBackdropPointer(e: PointerEvent) {
+function isOutsideDialog(e: PointerEvent): boolean {
   const dlg = dialogRef.value;
-  if (!dlg) return;
+  if (!dlg) return false;
   const r = dlg.getBoundingClientRect();
-  const outside =
-    e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-  if (outside) store.pairingModalOpen = false;
+  return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+}
+
+function handleBackdropPointerDown(e: PointerEvent) {
+  backdropDownOutside = isOutsideDialog(e);
+}
+
+function handleBackdropPointerUp(e: PointerEvent) {
+  if (backdropDownOutside && isOutsideDialog(e)) {
+    store.pairingModalOpen = false;
+  }
+  backdropDownOutside = false;
 }
 </script>
 
@@ -68,7 +115,8 @@ function handleBackdropPointer(e: PointerEvent) {
     aria-labelledby="pairing-dialog-title"
     class="m-auto w-full max-w-2xl rounded-2xl border border-white/10 bg-zinc-900 p-0 text-zinc-100 shadow-2xl"
     @close="store.pairingModalOpen = false"
-    @pointerup="handleBackdropPointer"
+    @pointerdown="handleBackdropPointerDown"
+    @pointerup="handleBackdropPointerUp"
   >
     <div class="flex items-center justify-between border-b border-white/8 px-6 py-4">
       <div>
@@ -76,7 +124,15 @@ function handleBackdropPointer(e: PointerEvent) {
           Cloudflare Tunnel &amp; Mobile Pairing
         </h1>
         <p class="text-xs text-zinc-400">
-          Point your OrbStack <code class="text-violet-300">cloudflared</code> ingress to the origin below.
+          <template v-if="store.isWindows">
+            Point native <code class="text-violet-300">cloudflared</code> to
+            <code class="text-sky-300">http://127.0.0.1:{{ port }}</code> (or Docker to the
+            origin below).
+          </template>
+          <template v-else>
+            Point your OrbStack <code class="text-violet-300">cloudflared</code> ingress to the
+            origin below.
+          </template>
         </p>
       </div>
       <button
@@ -91,19 +147,24 @@ function handleBackdropPointer(e: PointerEvent) {
 
     <div class="grid gap-5 p-6 md:grid-cols-[1fr_210px]">
       <div class="space-y-4">
-        <!-- OrbStack Origin -->
         <div class="rounded-xl border border-white/8 bg-zinc-950/70 p-3">
           <div class="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
-            OrbStack cloudflared Service Origin
+            {{
+              store.isWindows
+                ? bindAll
+                  ? 'Docker cloudflared Service Origin'
+                  : 'Native cloudflared Service Origin'
+                : 'OrbStack cloudflared Service Origin'
+            }}
           </div>
           <div class="mt-1.5 flex items-center justify-between gap-2">
             <code class="font-mono text-xs text-sky-300">
-              {{ store.state?.orbstackOrigin ?? 'http://host.docker.internal:8443' }}
+              {{ displayedOrigin }}
             </code>
             <button
               type="button"
               class="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-zinc-800 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-700"
-              @click="copyText(store.state?.orbstackOrigin ?? '', 'origin')"
+              @click="copyText(displayedOrigin, 'origin')"
             >
               <component :is="copiedField === 'origin' ? Check : Copy" class="h-3 w-3" />
               <span>{{ copiedField === 'origin' ? 'Copied' : 'Copy' }}</span>
@@ -128,6 +189,8 @@ function handleBackdropPointer(e: PointerEvent) {
             <span>Bind <code class="text-zinc-400">0.0.0.0</code> (vs 127.0.0.1)</span>
           </label>
         </div>
+
+        <p v-if="portError" class="text-xs text-rose-400">{{ portError }}</p>
 
         <!-- Public Tunnel URL -->
         <label class="block">
@@ -177,13 +240,13 @@ function handleBackdropPointer(e: PointerEvent) {
           <span>Auto-start server on app launch</span>
         </label>
 
-        <div class="pt-1">
+        <div class="flex items-center gap-3 pt-1">
           <button
             type="button"
-            class="w-full rounded-xl bg-violet-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-violet-500"
+            class="flex-1 rounded-xl bg-violet-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-violet-500"
             @click="saveNetwork"
           >
-            Save &amp; Apply
+            {{ savedNotice ? 'Saved & Applied' : 'Save & Apply' }}
           </button>
         </div>
       </div>
@@ -196,10 +259,18 @@ function handleBackdropPointer(e: PointerEvent) {
         </div>
 
         <!-- White quiet-zone required for reliable dark-mode camera QR scanning -->
-        <div
-          class="my-3 flex h-40 w-40 items-center justify-center rounded-xl bg-white p-2.5 shadow-inner [&>svg]:h-full [&>svg]:w-full"
-          v-html="qrSvg"
-        />
+        <div class="my-3 flex h-40 w-40 items-center justify-center rounded-xl bg-white p-2.5 shadow-inner">
+          <svg
+            v-if="qrData"
+            :viewBox="qrData.viewBox"
+            role="img"
+            aria-label="Pairing QR code"
+            shape-rendering="crispEdges"
+            class="h-full w-full"
+          >
+            <path :d="qrData.path" fill="#09090b" />
+          </svg>
+        </div>
 
         <button
           type="button"

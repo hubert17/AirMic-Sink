@@ -1,5 +1,6 @@
 use crate::DspSettings;
 use nnnoiseless::DenoiseState;
+use std::collections::VecDeque;
 
 const RNNOISE_FRAME_SIZE: usize = 480; // 10 ms @ 48 kHz
 const RNNOISE_SCALE: f32 = 32_768.0;
@@ -74,7 +75,9 @@ pub struct VoiceDspChain {
     rnnoise_in: [f32; RNNOISE_FRAME_SIZE],
     rnnoise_out: [f32; RNNOISE_FRAME_SIZE],
     rnnoise_ring: Vec<f32>,
+    rnnoise_out_ring: VecDeque<f32>,
     comp_env: f32,
+    current_gain: f32,
     mute_gain: f32,
     sample_rate: f32,
 }
@@ -88,7 +91,9 @@ impl VoiceDspChain {
             rnnoise_in: [0.0; RNNOISE_FRAME_SIZE],
             rnnoise_out: [0.0; RNNOISE_FRAME_SIZE],
             rnnoise_ring: Vec::with_capacity(RNNOISE_FRAME_SIZE * 4),
+            rnnoise_out_ring: VecDeque::with_capacity(RNNOISE_FRAME_SIZE * 4),
             comp_env: 0.0,
+            current_gain: 1.0,
             mute_gain: 1.0,
             sample_rate: sr,
         }
@@ -97,6 +102,7 @@ impl VoiceDspChain {
     pub fn reset(&mut self) {
         self.hpf.reset();
         self.rnnoise_ring.clear();
+        self.rnnoise_out_ring.clear();
         self.comp_env = 0.0;
     }
 
@@ -118,11 +124,17 @@ impl VoiceDspChain {
 
         if settings.rnnoise_enabled {
             self.process_rnnoise_stereo(stereo);
-        } else if !self.rnnoise_ring.is_empty() {
-            self.rnnoise_ring.clear();
+        } else {
+            if !self.rnnoise_ring.is_empty() {
+                self.rnnoise_ring.clear();
+            }
+            if !self.rnnoise_out_ring.is_empty() {
+                self.rnnoise_out_ring.clear();
+            }
         }
 
         let target_mute = if muted { 0.0_f32 } else { 1.0_f32 };
+        let target_gain = gain.clamp(0.0, 1.5);
         let ramp_step = 1.0 / (self.sample_rate * 0.005).max(1.0); // 5 ms smooth ramp
         let attack_coeff = (-1.0 / (self.sample_rate * 0.005)).exp();
         let release_coeff = (-1.0 / (self.sample_rate * 0.080)).exp();
@@ -139,8 +151,18 @@ impl VoiceDspChain {
                 self.mute_gain = target_mute;
             }
 
-            let mut l = frame[0] * gain * self.mute_gain;
-            let mut r = frame[1] * gain * self.mute_gain;
+            if (self.current_gain - target_gain).abs() > 1e-5 {
+                if self.current_gain < target_gain {
+                    self.current_gain = (self.current_gain + ramp_step).min(target_gain);
+                } else {
+                    self.current_gain = (self.current_gain - ramp_step).max(target_gain);
+                }
+            } else {
+                self.current_gain = target_gain;
+            }
+
+            let mut l = frame[0] * self.current_gain * self.mute_gain;
+            let mut r = frame[1] * self.current_gain * self.mute_gain;
 
             if settings.limiter_enabled {
                 let peak = l.abs().max(r.abs());
@@ -182,51 +204,41 @@ impl VoiceDspChain {
             self.rnnoise_ring.push((frame[0] + frame[1]) * 0.5);
         }
 
-        let available_chunks = self.rnnoise_ring.len() / RNNOISE_FRAME_SIZE;
-        if available_chunks == 0 {
-            // Not enough samples for a 10ms chunk yet; mute raw bleed cleanly
-            stereo.fill(0.0);
-            return;
-        }
-
-        let frames_needed = stereo.len() / 2;
-        let mut out_idx = 0_usize;
         let mut ring_offset = 0_usize;
-
-        while ring_offset + RNNOISE_FRAME_SIZE <= self.rnnoise_ring.len()
-            && out_idx < frames_needed
-        {
+        while ring_offset + RNNOISE_FRAME_SIZE <= self.rnnoise_ring.len() {
             for i in 0..RNNOISE_FRAME_SIZE {
                 self.rnnoise_in[i] = self.rnnoise_ring[ring_offset + i] * RNNOISE_SCALE;
             }
             self.denoiser
                 .process_frame(&mut self.rnnoise_out, &self.rnnoise_in);
-
-            let copy_frames = RNNOISE_FRAME_SIZE.min(frames_needed - out_idx);
-            for i in 0..copy_frames {
-                let s = (self.rnnoise_out[i] / RNNOISE_SCALE).clamp(-1.0, 1.0);
-                let dst = (out_idx + i) * 2;
-                stereo[dst] = s;
-                stereo[dst + 1] = s;
+            for &rn_val in &self.rnnoise_out {
+                self.rnnoise_out_ring
+                    .push_back((rn_val / RNNOISE_SCALE).clamp(-1.0, 1.0));
             }
-            out_idx += copy_frames;
             ring_offset += RNNOISE_FRAME_SIZE;
         }
+        if ring_offset > 0 {
+            self.rnnoise_ring.drain(..ring_offset);
+        }
 
-        self.rnnoise_ring.drain(..ring_offset);
-        if out_idx < frames_needed {
-            stereo[out_idx * 2..].fill(0.0);
+        let frames_needed = stereo.len() / 2;
+        for f in 0..frames_needed {
+            let s = self.rnnoise_out_ring.pop_front().unwrap_or(0.0);
+            stereo[f * 2] = s;
+            stereo[f * 2 + 1] = s;
         }
     }
 }
 
 #[inline]
 fn soft_limit(x: f32) -> f32 {
+    let knee = LIMITER_CEILING * 0.85;
     let abs_x = x.abs();
-    if abs_x <= LIMITER_CEILING * 0.85 {
+    if abs_x <= knee {
         x
     } else {
-        LIMITER_CEILING * (x / LIMITER_CEILING).tanh()
+        let headroom = LIMITER_CEILING - knee;
+        x.signum() * (knee + headroom * ((abs_x - knee) / headroom).tanh())
     }
 }
 
@@ -264,5 +276,52 @@ mod tests {
             max_peak <= LIMITER_CEILING + 0.005,
             "Expected limiter peak <= {LIMITER_CEILING}, got {max_peak}"
         );
+    }
+
+    #[test]
+    fn soft_limit_is_continuous_and_monotonic_across_knee() {
+        let knee = LIMITER_CEILING * 0.85;
+        let below = soft_limit(knee);
+        let above = soft_limit(knee + 1e-4);
+        assert!(
+            above >= below && (above - below) < 2e-4,
+            "Discontinuity across knee: below={below}, above={above}"
+        );
+        assert!(soft_limit(5.0) <= LIMITER_CEILING);
+        assert!(soft_limit(-5.0) >= -LIMITER_CEILING);
+    }
+
+    #[test]
+    fn rnnoise_non_multiple_chunks_preserve_continuous_output() {
+        let mut dsp = VoiceDspChain::new(48_000);
+        let settings = DspSettings {
+            hpf_enabled: false,
+            rnnoise_enabled: true,
+            limiter_enabled: false,
+        };
+        let chunk_frames = 441;
+        let mut non_zero_chunks = 0;
+
+        for c in 0..10 {
+            let mut buf = vec![0.0_f32; chunk_frames * 2];
+            for f in 0..chunk_frames {
+                let sample_idx = c * chunk_frames + f;
+                let t = sample_idx as f32 / 48_000.0;
+                let v = 0.25 * (std::f32::consts::TAU * 350.0 * t).sin();
+                buf[f * 2] = v;
+                buf[f * 2 + 1] = v;
+            }
+            dsp.process_stereo(&mut buf, settings, 1.0, false);
+            if c >= 2 {
+                // After initial 480-sample warmup, every chunk must be fully populated (no zero-filled tail)
+                let tail_energy: f32 = buf[(chunk_frames - 40) * 2..]
+                    .iter()
+                    .map(|s| s.abs())
+                    .sum();
+                assert!(tail_energy > 0.0, "Zero-filled tail in chunk {c}");
+                non_zero_chunks += 1;
+            }
+        }
+        assert_eq!(non_zero_chunks, 8);
     }
 }

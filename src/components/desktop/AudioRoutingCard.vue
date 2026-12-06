@@ -20,11 +20,13 @@ const outputDevices = computed(() =>
 
 const inputDevices = computed(() => {
   const outUid = store.state?.config.outputSinkUid;
-  const outName = outputDevices.value.find((d) => d.uid === outUid)?.name.toLowerCase();
+  const outDev = outputDevices.value.find((d) => d.uid === outUid);
+  const outName = outDev?.name.toLowerCase();
   return (store.state?.virtualDevices ?? []).filter(
     (d) =>
       d.inputChannels > 0 &&
       d.uid !== outUid &&
+      (!outDev?.isDefaultOutput || d.uid !== 'wasapi:default-render-loopback') &&
       (!outName || d.name.trim().toLowerCase() !== outName.trim()),
   );
 });
@@ -33,9 +35,55 @@ const selectedOutName = computed(
   () => outputDevices.value.find((d) => d.uid === store.state?.config.outputSinkUid)?.name ?? '—',
 );
 
+const pairedMicName = computed(() => {
+  const name = selectedOutName.value;
+  if (!store.isWindows || name === '—') return name;
+  const rules: Array<[string, string]> = [
+    ['cable-a input', 'CABLE-A Output'],
+    ['cable-b input', 'CABLE-B Output'],
+    ['cable-c input', 'CABLE-C Output'],
+    ['cable-d input', 'CABLE-D Output'],
+    ['hi-fi cable input', 'Hi-Fi Cable Output'],
+    ['cable input', 'CABLE Output'],
+    ['voicemeeter aux input', 'VoiceMeeter Aux Output'],
+    ['voicemeeter vaio3 input', 'VoiceMeeter VAIO3 Output'],
+    ['voicemeeter input', 'VoiceMeeter Output'],
+  ];
+  const lower = name.trim().toLowerCase();
+  for (const [pat, repl] of rules) {
+    if (lower.startsWith(pat)) {
+      return `${repl}${name.trim().slice(pat.length)}`;
+    }
+  }
+  return name;
+});
+
+const muteShortcutLabel = computed(() => {
+  const raw = store.state?.config.globalMuteShortcut;
+  if (!raw) return store.isWindows ? 'Ctrl+Alt+M' : '⌘⇧M';
+  if (!store.isWindows) {
+    return raw
+      .replace(/CommandOrControl\+/gi, '⌘')
+      .replace(/Shift\+/gi, '⇧')
+      .replace(/Alt\+/gi, '⌥')
+      .replace(/Control\+/gi, '⌃');
+  }
+  return raw.replace(/CommandOrControl\+/gi, 'Ctrl+');
+});
+
 const selectedInName = computed(
   () => inputDevices.value.find((d) => d.uid === store.state?.config.inputCaptureUid)?.name ?? null,
 );
+
+const isLoopbackCaptureSelected = computed(() => {
+  const uid = store.state?.config.inputCaptureUid;
+  return Boolean(
+    store.isWindows &&
+      uid &&
+      (uid === 'wasapi:default-render-loopback' ||
+        (selectedInName.value?.includes('[Loopback') ?? false)),
+  );
+});
 
 function onOutputChange(ev: Event) {
   const uid = (ev.target as HTMLSelectElement).value || null;
@@ -85,7 +133,7 @@ function onInputChange(ev: Event) {
       <!-- Virtual Mic Output -->
       <div class="space-y-2 rounded-xl border border-white/8 bg-zinc-950/60 p-3.5">
         <label class="block text-xs font-medium text-zinc-300">
-          Virtual Mic Sink (Mobile Mic → Mac)
+          Virtual Mic Sink (Mobile Mic → {{ store.isWindows ? 'PC' : 'Mac' }})
           <select
             :value="store.state?.config.outputSinkUid ?? ''"
             class="mt-1.5 w-full rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-100 outline-none focus:border-violet-500"
@@ -98,7 +146,7 @@ function onInputChange(ev: Event) {
           </select>
         </label>
         <p class="text-[11px] text-zinc-500">
-          In Teams / Zoom, select <span class="text-zinc-300">{{ selectedOutName }}</span> as
+          In Teams / Zoom, select <span class="text-zinc-300">{{ pairedMicName }}</span> as
           Microphone.
         </p>
         <canvas ref="inMeterCanvas" width="320" height="8" class="h-2 w-full rounded-full" />
@@ -113,7 +161,9 @@ function onInputChange(ev: Event) {
             class="mt-1.5 w-full rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-2 text-xs text-zinc-100 outline-none focus:border-violet-500"
             @change="onInputChange"
           >
-            <option value="">None (RecvOnly — normal Mac speakers)</option>
+            <option value="">
+              None (RecvOnly — normal {{ store.isWindows ? 'PC' : 'Mac' }} speakers)
+            </option>
             <option v-for="d in inputDevices" :key="d.uid" :value="d.uid">
               {{ d.name }} · {{ Math.round(d.sampleRate / 1000) }} kHz
             </option>
@@ -121,8 +171,18 @@ function onInputChange(ev: Event) {
         </label>
         <p class="text-[11px] text-zinc-500">
           <template v-if="selectedInName">
-            In Teams / Zoom, select <span class="text-zinc-300">{{ selectedInName }}</span> as
-            Speaker.
+            <template v-if="isLoopbackCaptureSelected">
+              Capturing live speaker audio via driverless WASAPI Loopback (no extra virtual cable
+              needed).
+            </template>
+            <template v-else>
+              In Teams / Zoom, select <span class="text-zinc-300">{{ selectedInName }}</span> as
+              Speaker.
+            </template>
+          </template>
+          <template v-else-if="store.isWindows">
+            Optional: pick <strong>Default System Output (WASAPI Loopback)</strong> to hear meeting
+            audio on your phone with zero extra cables.
           </template>
           <template v-else>
             Optional: select a second virtual bus (e.g. VB-Cable or BlackHole 16ch) to hear
@@ -145,7 +205,8 @@ function onInputChange(ev: Event) {
           step="1"
           :value="store.state?.config.outputGainPct ?? 100"
           class="flex-1 cursor-pointer"
-          @input="store.setOutputGain(Number(($event.target as HTMLInputElement).value))"
+          @input="store.setOutputGain(Number(($event.target as HTMLInputElement).value), false)"
+          @change="store.setOutputGain(Number(($event.target as HTMLInputElement).value), true)"
         />
         <span class="w-11 text-right font-mono text-xs tabular-nums text-zinc-200">
           {{ Math.round(store.state?.config.outputGainPct ?? 100) }}%
@@ -165,7 +226,7 @@ function onInputChange(ev: Event) {
         <component :is="store.state?.muted ? MicOff : Mic" class="h-3.5 w-3.5" />
         <span>{{ store.state?.muted ? 'Unmute Mic' : 'Mute Mic' }}</span>
         <kbd class="rounded bg-zinc-950/80 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-          ⌘⇧M
+          {{ muteShortcutLabel }}
         </kbd>
       </button>
     </div>

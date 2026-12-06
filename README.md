@@ -18,7 +18,7 @@ When working remotely across international boundaries—often bound to unpredict
 ### Project Pillars
 
 * **Zero-Overhead Native Plumbing:** Pure **Rust** audio/WebRTC engine paired with a **Tauri v2** desktop console and an ultra-lightweight **Vue 3** frontend embedded directly via `rust-embed` (~64 KB gzipped, zero external server binary or container needed).
-* **Direct Hardware Injection:** Feeds CoreAudio HAL at **128-frame (~2.67 ms)** quantum locked to **48,000 Hz** on Apple Silicon (`arm64`) using real-time `os_workgroup_t` / `QOS_CLASS_USER_INTERACTIVE` P-core scheduling and App Nap suppression—with **Windows 11 (`x64`/`ARM64`) WASAPI Exclusive Mode** structured cleanly behind the cross-platform trait boundary.
+* **Direct Hardware Injection:** Feeds CoreAudio HAL at **128-frame (~2.67 ms)** quantum on macOS Apple Silicon (`os_workgroup_t` / `QOS_CLASS_USER_INTERACTIVE` + App Nap suppression) and **Windows 11 (`x64` & `ARM64`) WASAPI Exclusive Event-Driven / `IAudioClient3` Low-Latency Shared** with MMCSS `"Pro Audio"` thread priority, `1 ms` multimedia timer resolution, and driverless **WASAPI Loopback** 2-way return audio.
 * **Resilient Network Traversal:** Built specifically to survive aggressive hospitality firewalls via direct P2P WebRTC UDP, **Cloudflare Tunnel (`cloudflared`)** hardening, seamless **ICE Restart**, and optional **Cloudflare Realtime TURN** credential minting.
 * **Antigravity 2.0 Realization:** Fully realized and optimized using **Antigravity 2.0** principles to maintain deterministic memory behavior, zero-allocation audio callbacks, clean crate boundaries, and extreme resilience against jitter and packet loss.
 
@@ -33,13 +33,13 @@ Version 2 is organized as a modular Rust Cargo workspace + shared Vue 3 frontend
 │
 ├── 📁 crates/
 │   ├── 📁 airmic-protocol/    # Wire signaling, telemetry control frames, ICE/TURN types & 4 audio presets
-│   ├── 📁 airmic-audio/       # Adaptive jitter buffer, Opus (OSCE/FEC/PLC), Rubato PI-ASRC, DSP & CoreAudio HAL
+│   ├── 📁 airmic-audio/       # Adaptive jitter buffer, Opus (OSCE/FEC/PLC), Rubato PI-ASRC, DSP, CoreAudio HAL & WASAPI
 │   ├── 📁 airmic-rtc/         # webrtc 0.21 PeerConnection engine, Opus FMTP tuning, ICE Restart & return capture
 │   └── 📁 airmic-server/      # Embedded Axum 0.8 HTTP/WS hub (rust-embed client, rate limiter, Cloudflare TURN)
 │
-├── 📁 src-tauri/              # Tauri v2 macOS desktop shell, menu bar tray, ⌘⇧M hotkey & Overlay window controls
+├── 📁 src-tauri/              # Tauri v2 desktop shell (macOS + Windows 11), tray icon, global mute hotkey & config
 ├── 📁 src/                    # Full-dark-mode Vue 3 + Tailwind CSS v4 (Desktop Console + Embedded Mobile PWA)
-├── 📁 .github/workflows/      # Automated macOS Apple Silicon DMG release workflow (tauri-action)
+├── 📁 .github/workflows/      # Multi-platform release matrix (macOS DMG + Windows x64 MSI/NSIS + Windows ARM64 NSIS)
 ├── 📄 Cargo.toml              # Rust Edition 2024 workspace manifest
 └── 📄 package.json            # Vite 8 + Vue 3.5 + Vitest + Tauri v2 CLI
 ```
@@ -96,12 +96,13 @@ To preserve deterministic real-time communication across unpredictable networks,
 
 ### 5. Native OS Ingestion, Diagnostics & Loopback Protection
 * **macOS Apple Silicon (`CoreAudio HAL`):** Binds directly to virtual buses (`BlackHole 2ch`, `VB-Cable`, `BlackHole 16ch`) while strictly excluding physical speakers/mics and meeting-internal screen-share drivers. Enforces separate buses when **2-Way Return Audio** is active so meeting audio never feeds back into the mic sink.
-* **Live Engine Logs & Rolling File Logs:** Desktop UI provides a clean expandable **Live Engine Logs** drawer (stretching dynamically to fill remaining vertical space) filtered by `All / Info / Warn / Error`, backed by rolling daily logs in `~/Library/Application Support/AirMic/logs`.
+* **Windows 11 (`x64` & `ARM64` `WASAPI`):** Injects directly into virtual audio cables (`VB-Cable`, `VB-Cable A–D`, `VoiceMeeter`) using a 3-tier negotiation chain (**WASAPI Exclusive Event-Driven** → **`IAudioClient3` Low-Latency Shared** → **Shared Event-Driven**), paired with **driverless WASAPI Loopback** (`Default System Output`) for 2-way speaker return audio with zero extra virtual cables.
+* **Live Engine Logs & Rolling File Logs:** Desktop UI provides a clean expandable **Live Engine Logs** drawer (stretching dynamically to fill remaining vertical space) filtered by `All / Info / Warn / Error`, backed by rolling daily logs in `~/Library/Application Support/AirMic/logs` (macOS) or `%APPDATA%\AirMic\logs` (Windows).
 * **Built-In Diagnostics & Restricted Loopback Testing:** Includes a local **440 Hz Sink Test** for instant Teams/Zoom mic checks, a live **Acoustic Latency Probe**, and strict `_isTestMode` gating so upstream loopback audio is only active during intentional `Test` runs.
 * **Cross-Platform Roadmap:**
   * **Phase 1 (Shipped — `v2.0.0`):** Unified macOS Apple Silicon app + embedded WebRTC server & Vue mobile PWA (`BlackHole 2ch` 1-click setup + optional 2-way return bus).
   * **Phase 2 (Planned):** Driverless macOS **Core Audio Process Taps** (`AudioHardwareCreateProcessTap`) for capturing individual call apps without needing a second virtual audio driver.
-  * **Phase 3 (Planned):** **Windows 11 (`x64` & `ARM64`)** `wasapi` Exclusive Mode (`IAudioClient3`) sink + WASAPI Loopback capture.
+  * **Phase 3 (Shipped):** **Windows 11 (`x64` & `ARM64`)** WASAPI Exclusive / `IAudioClient3` sink + driverless WASAPI Loopback capture + automated Windows `.msi` / `-setup.exe` release builds.
 
 ### 6. Embedded Full-Dark-Mode Mobile PWA Client
 * **Zero App Install:** Served directly from the desktop host over your HTTPS tunnel (~64 KB gzipped Vue 3 + Tailwind CSS v4 bundle) with installable PWA manifest & icons.
@@ -137,17 +138,37 @@ To preserve deterministic real-time communication across unpredictable networks,
 
 ---
 
+## 📦 Download & Install (Windows 11 `x64` & `ARM64`)
+
+1. Download the installer from [GitHub Releases](https://github.com/hubert17/AirMic-Sink/releases):
+   * **Windows 11 x64:** `AirMic_*_x64_en-US.msi` or `AirMic_*_x64-setup.exe`
+   * **Windows 11 ARM64 (Snapdragon / Copilot+ PC):** `AirMic_*_arm64-setup.exe`
+2. **Install Virtual Mic Driver (`VB-Audio Virtual Cable`):**
+   Download **VB-Cable** from [`https://vb-audio.com/Cable/`](https://vb-audio.com/Cable/) (or click **Download VB-Cable** in AirMic's setup banner), extract the ZIP, and run **`VBCABLE_Setup_x64.exe`** (or **`VBCABLE_Setup.exe`**) **as Administrator**, then click **Rescan**.
+3. **Wire Your Cloudflare Tunnel (`cloudflared`):**
+   * **Native Windows `cloudflared`:** point ingress to **`http://127.0.0.1:8443`**.
+   * **Docker Desktop `cloudflared`:** point ingress to **`http://host.docker.internal:8443`**.
+   * Paste your public **`https://...`** tunnel URL in **Pair / Tunnel** → **Save & Apply**.
+4. **Verify Sink & Configure Teams / Zoom / Discord:**
+   * Click **440 Hz Sink Test** in `AirMic`, open Teams/Zoom → Audio Settings → select **`CABLE Output (VB-Audio Virtual Cable)`** as **Microphone**, and confirm a clean test tone before turning the test off.
+   * *(Optional driverless 2-way return audio)* Under **Return Audio Capture** in AirMic, select **`Default System Output (WASAPI Loopback)`**—Windows captures speaker audio directly without needing a second virtual cable.
+5. **Pair Your Phone:**
+   Open **Pair / Tunnel**, scan the QR code on your phone, and tap **Start Audio Stream** (`Ctrl+Shift+M` toggles global mute).
+
+---
+
 ## 🛠️ Development & Verification Blueprint
 
 ### System Requirements & Prerequisites
 
 | Requirement | Purpose | Installation |
 | :--- | :--- | :--- |
-| **macOS** | Desktop Host OS | Apple Silicon (`arm64`) macOS 12.0+ |
-| **Node.js** | Frontend tooling & Tauri CLI | `v22.x`+ (`brew install node`) |
+| **macOS / Windows 11** | Desktop Host OS | Apple Silicon (`arm64`) macOS 12.0+ or Windows 11 (`x64` / `ARM64`) |
+| **Node.js** | Frontend tooling & Tauri CLI | `v22.x`+ (`brew install node` / `winget install OpenJS.NodeJS.LTS`) |
 | **Rust & Cargo** | Audio/WebRTC/Axum backend (Edition 2024) | `rustup` stable toolchain |
-| **CMake** | Native build for bundled `opusic-sys` OSCE | `brew install cmake` |
-| **Virtual Audio Bus** | Virtual mic injection (+ optional return bus) | `brew install --cask blackhole-2ch` (+ optional VB-Cable) |
+| **CMake** | Native build for bundled `opusic-sys` OSCE | `brew install cmake` / `winget install Kitware.CMake` |
+| **LLVM / Clang** *(Win ARM64)* | Required by `ring` on `aarch64-pc-windows-msvc` | `winget install LLVM.LLVM` *(or VS C++ Clang tools)* |
+| **Virtual Audio Bus** | Virtual mic injection (+ optional macOS return bus) | macOS: `brew install --cask blackhole-2ch` · Windows: [VB-Cable](https://vb-audio.com/Cable/) |
 
 ### Local Commands
 
@@ -166,8 +187,13 @@ npm run build
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# 5. Build standalone macOS .app bundle
+# 5. Build standalone installers
+# macOS Apple Silicon (.app / .dmg):
 npm run tauri build -- --target aarch64-apple-darwin --bundles app
+# Windows 11 ARM64 (-setup.exe — run inside VS 2022 ARM64 Developer Prompt / vcvarsarm64):
+npm run tauri build -- --target aarch64-pc-windows-msvc --bundles nsis
+# Windows 11 x64 (.msi & -setup.exe):
+npm run tauri build -- --target x86_64-pc-windows-msvc
 ```
 
 ---

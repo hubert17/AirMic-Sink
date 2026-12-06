@@ -108,14 +108,63 @@ impl AdaptiveJitterBuffer {
     }
 
     pub fn push(&mut self, pkt: RtpAudioPacket) {
-        // Update RFC 3550 interarrival jitter
+        if !self.initialized {
+            self.initialized = true;
+            self.next_play_seq = pkt.seq;
+            self.highest_recv_seq = pkt.seq;
+            self.prev_arrival = Some(pkt.arrival);
+            self.prev_rtp_ts = Some(pkt.timestamp);
+            let idx = (pkt.seq as usize) % RING_CAPACITY;
+            self.slots[idx] = Some(Slot {
+                seq: pkt.seq,
+                payload: pkt.payload,
+            });
+            self.buffered_packets = 1;
+            return;
+        }
+
+        let diff_from_next = Self::seq_cmp(pkt.seq, self.next_play_seq);
+        if !(-32..=64).contains(&diff_from_next) {
+            // Large jump / stream reset (e.g. sender restarted or wraparound after outage)
+            self.reset();
+            self.initialized = true;
+            self.next_play_seq = pkt.seq;
+            self.highest_recv_seq = pkt.seq;
+            self.prev_arrival = Some(pkt.arrival);
+            self.prev_rtp_ts = Some(pkt.timestamp);
+            let idx = (pkt.seq as usize) % RING_CAPACITY;
+            self.slots[idx] = Some(Slot {
+                seq: pkt.seq,
+                payload: pkt.payload,
+            });
+            self.buffered_packets = 1;
+            return;
+        }
+
+        if diff_from_next < 0 {
+            // Late packet behind playout cursor: drop without polluting RFC 3550 jitter state
+            return;
+        }
+
+        let idx = (pkt.seq as usize) % RING_CAPACITY;
+        if self.slots[idx]
+            .as_ref()
+            .is_some_and(|s| s.seq == pkt.seq)
+        {
+            // Duplicate packet: ignore without polluting jitter
+            return;
+        }
+
+        // Update RFC 3550 interarrival jitter for valid in-window packets
         if let (Some(prev_arr), Some(prev_ts)) = (self.prev_arrival, self.prev_rtp_ts) {
-            let arrival_delta_ms = pkt.arrival.saturating_duration_since(prev_arr).as_secs_f32() * 1000.0;
+            let arrival_delta_ms =
+                pkt.arrival.saturating_duration_since(prev_arr).as_secs_f32() * 1000.0;
             let ts_delta_samples = pkt.timestamp.wrapping_sub(prev_ts) as i32;
             let ts_delta_ms = (ts_delta_samples as f32) / 48.0; // 48kHz RTP clock
-            let d = (arrival_delta_ms - ts_delta_ms).abs();
+            let d = (arrival_delta_ms - ts_delta_ms).abs().min(500.0);
             self.jitter_ms += (d - self.jitter_ms) / 16.0;
-            let desired = (self.floor_ms + 2.5 * self.jitter_ms).clamp(self.floor_ms, self.ceiling_ms);
+            let desired =
+                (self.floor_ms + 2.5 * self.jitter_ms).clamp(self.floor_ms, self.ceiling_ms);
             // Fast attack on jitter spike, slow decay during normal operation
             if desired > self.target_delay_ms {
                 self.target_delay_ms = desired;
@@ -127,56 +176,32 @@ impl AdaptiveJitterBuffer {
         self.prev_arrival = Some(pkt.arrival);
         self.prev_rtp_ts = Some(pkt.timestamp);
 
-        if !self.initialized {
-            self.initialized = true;
-            self.next_play_seq = pkt.seq;
+        if Self::seq_cmp(pkt.seq, self.highest_recv_seq) > 0 {
             self.highest_recv_seq = pkt.seq;
-        } else {
-            let diff_from_next = Self::seq_cmp(pkt.seq, self.next_play_seq);
-            if diff_from_next < 0 {
-                // Late packet behind playout cursor
-                if diff_from_next < -32 {
-                    // Large jump / stream reset (e.g. sender restarted)
-                    self.reset();
-                    self.initialized = true;
-                    self.next_play_seq = pkt.seq;
-                    self.highest_recv_seq = pkt.seq;
-                } else {
-                    return;
-                }
-            }
+        }
 
-            if Self::seq_cmp(pkt.seq, self.highest_recv_seq) > 0 {
-                self.highest_recv_seq = pkt.seq;
-            }
-
-            // If buffer surged far past ceiling + 2 frames, advance playout cursor safely
-            let queued_span = Self::seq_cmp(self.highest_recv_seq, self.next_play_seq);
-            let max_span = ((self.ceiling_ms / self.frame_ms).ceil() as i16 + 4).min(56);
-            if queued_span > max_span {
-                let advance = queued_span - ((self.target_delay_ms / self.frame_ms).round() as i16);
-                if advance > 0 {
-                    for _ in 0..advance {
-                        let idx = (self.next_play_seq as usize) % RING_CAPACITY;
-                        if self.slots[idx]
-                            .as_ref()
-                            .is_some_and(|s| s.seq == self.next_play_seq)
-                        {
-                            self.slots[idx] = None;
-                            self.buffered_packets = self.buffered_packets.saturating_sub(1);
-                        }
-                        self.next_play_seq = self.next_play_seq.wrapping_add(1);
+        // If buffer surged far past ceiling + 2 frames, advance playout cursor safely
+        let queued_span = Self::seq_cmp(self.highest_recv_seq, self.next_play_seq);
+        let max_span = ((self.ceiling_ms / self.frame_ms).ceil() as i16 + 4).min(56);
+        if queued_span > max_span {
+            let advance = queued_span - ((self.target_delay_ms / self.frame_ms).round() as i16);
+            if advance > 0 {
+                for _ in 0..advance {
+                    let adv_idx = (self.next_play_seq as usize) % RING_CAPACITY;
+                    if self.slots[adv_idx]
+                        .as_ref()
+                        .is_some_and(|s| s.seq == self.next_play_seq)
+                    {
+                        self.slots[adv_idx] = None;
+                        self.buffered_packets = self.buffered_packets.saturating_sub(1);
                     }
+                    self.next_play_seq = self.next_play_seq.wrapping_add(1);
                 }
             }
         }
 
-        let idx = (pkt.seq as usize) % RING_CAPACITY;
-        let replaced_same = self.slots[idx].as_ref().is_some_and(|s| s.seq == pkt.seq);
         if self.slots[idx].is_none() {
             self.buffered_packets += 1;
-        } else if !replaced_same {
-            // Overwrote an older stale slot
         }
         self.slots[idx] = Some(Slot {
             seq: pkt.seq,
@@ -251,8 +276,14 @@ impl AdaptiveJitterBuffer {
             PlayoutAction::ConcealLoss
         } else {
             if self.consecutive_plc > MAX_CONSECUTIVE_PLC + 20 {
-                // Re-arm prefill on prolonged network drop so recovery doesn't starve
+                // Re-anchor playout cleanly after prolonged outage so recovery resumes immediately
+                self.initialized = false;
                 self.started_playout = false;
+                self.slots.fill(None);
+                self.buffered_packets = 0;
+                self.consecutive_plc = 0;
+                self.prev_arrival = None;
+                self.prev_rtp_ts = None;
             }
             PlayoutAction::FadeToSilence
         }
@@ -357,5 +388,34 @@ mod tests {
             assert_eq!(jb.pop_playout(false), PlayoutAction::ConcealLoss);
         }
         assert_eq!(jb.pop_playout(false), PlayoutAction::FadeToSilence);
+    }
+
+    #[test]
+    fn recovers_immediately_after_prolonged_outage_or_forward_jump() {
+        let mut jb = AdaptiveJitterBuffer::new(20, 120);
+        let t0 = Instant::now();
+        jb.push(pkt(100, 0, t0));
+        jb.push(pkt(101, 960, t0 + Duration::from_millis(20)));
+        assert!(matches!(jb.pop_playout(false), PlayoutAction::DecodePacket(_)));
+        assert!(matches!(jb.pop_playout(false), PlayoutAction::DecodePacket(_)));
+
+        // Simulate prolonged outage (>25 ticks)
+        for _ in 0..27 {
+            let _ = jb.pop_playout(false);
+        }
+        assert_eq!(jb.pop_playout(false), PlayoutAction::Silence);
+
+        // Resuming right at seq 102 must re-anchor and decode once prefilled without dropping 102
+        jb.push(pkt(102, 1920, t0 + Duration::from_millis(600)));
+        jb.push(pkt(103, 2880, t0 + Duration::from_millis(620)));
+        assert_eq!(jb.pop_playout(false), PlayoutAction::DecodePacket(vec![102, 0]));
+
+        // Large forward jump (+1000) resets cleanly instead of spinning
+        jb.push(pkt(1103, 96000, t0 + Duration::from_millis(700)));
+        jb.push(pkt(1104, 96960, t0 + Duration::from_millis(720)));
+        assert_eq!(
+            jb.pop_playout(false),
+            PlayoutAction::DecodePacket(vec![1103_u16 as u8, (1103_u16 >> 8) as u8])
+        );
     }
 }

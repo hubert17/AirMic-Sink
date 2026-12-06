@@ -70,7 +70,7 @@ onBeforeUnmount(() => {
         class="absolute bottom-full right-0 z-20 mb-2 w-52 rounded-xl border border-white/12 bg-zinc-900 p-2.5 text-[11px] leading-snug text-zinc-300 shadow-xl sm:left-1/2 sm:right-auto sm:-translate-x-1/2"
         @click.stop
       >
-        Round-trip network time between your phone and Mac. Lower values feel snappier in live
+        Round-trip network time between your phone and computer. Lower values feel snappier in live
         calls.
       </div>
     </div>
@@ -125,7 +125,7 @@ onBeforeUnmount(() => {
         class="absolute bottom-full right-0 z-20 mb-2 w-52 rounded-xl border border-white/12 bg-zinc-900 p-2.5 text-[11px] leading-snug text-zinc-300 shadow-xl"
         @click.stop
       >
-        Adaptive jitter buffer held by your Mac to prevent audio dropouts before sending to the
+        Adaptive jitter buffer held by your computer to prevent audio dropouts before sending to the
         virtual mic.
       </div>
     </div>

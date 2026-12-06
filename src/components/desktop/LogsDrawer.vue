@@ -5,7 +5,15 @@ import { useDesktopStore } from '@/stores/desktopStore';
 
 const store = useDesktopStore();
 const expanded = ref(false);
-const filter = ref<'all' | 'info' | 'warn' | 'error'>('all');
+const filter = ref<'all' | 'info' | 'warn' | 'error' | 'debug'>('all');
+
+function toggleExpanded() {
+  expanded.value = !expanded.value;
+  store.logsDrawerExpanded = expanded.value;
+  if (expanded.value) {
+    void store.refreshLogs();
+  }
+}
 
 const filteredLogs = computed(() => {
   if (filter.value === 'all') return store.logs;
@@ -22,7 +30,7 @@ const filteredLogs = computed(() => {
       <button
         type="button"
         class="flex items-center gap-2 text-left"
-        @click="expanded = !expanded"
+        @click="toggleExpanded"
       >
         <Terminal class="h-4 w-4 text-zinc-400" />
         <span class="text-sm font-semibold text-zinc-100">Live Engine Logs</span>
@@ -37,7 +45,7 @@ const filteredLogs = computed(() => {
 
       <div v-if="expanded" class="flex items-center gap-1.5">
         <button
-          v-for="lvl in (['all', 'info', 'warn', 'error'] as const)"
+          v-for="lvl in (['all', 'info', 'warn', 'error', 'debug'] as const)"
           :key="lvl"
           type="button"
           class="rounded-md px-2 py-0.5 text-[11px] capitalize"

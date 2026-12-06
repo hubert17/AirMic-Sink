@@ -33,8 +33,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="flex h-dvh flex-col overflow-y-auto">
-    <!-- Custom Overlay titlebar strip: double-click maximizes height only without changing width -->
+    <!-- Custom Overlay titlebar strip on macOS: double-click maximizes height only without changing width -->
     <div
+      v-if="store.isMac"
       class="sticky top-0 z-30 flex h-9 shrink-0 select-none items-center justify-center border-b border-white/6 bg-zinc-950/90 pl-20 pr-4 backdrop-blur-md"
       @mousedown.left="onTitlebarMouseDown"
     >

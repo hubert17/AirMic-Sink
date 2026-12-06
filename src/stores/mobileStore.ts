@@ -24,6 +24,11 @@ export const useMobileStore = defineStore('mobile', () => {
   const remoteTelemetry = ref<ReceiverTelemetrySnapshot | null>(null);
 
   const keepAlive = useMobileKeepAlive();
+  let isStarting = false;
+  let initialized = false;
+  const onDeviceChange = () => {
+    void loadDevices(false);
+  };
 
   const client = new WebRtcMicClient({
     onSignalingState: (s) => {
@@ -47,6 +52,9 @@ export const useMobileStore = defineStore('mobile', () => {
     onLatencyProbeResult: (rtt) => {
       clientRttMs.value = rtt;
     },
+    onUnexpectedClose: () => {
+      void stopStream();
+    },
   });
 
   const isStreaming = computed(() => signalingState.value !== 'disconnected');
@@ -55,21 +63,30 @@ export const useMobileStore = defineStore('mobile', () => {
   );
 
   async function init() {
+    if (initialized) return;
+    initialized = true;
     const fromHash = extractAndScrubPasscodeHash();
     if (fromHash) {
       passcode.value = fromHash;
     }
-    await loadDevices();
+    await loadDevices(false);
     if (navigator.mediaDevices?.addEventListener) {
-      navigator.mediaDevices.addEventListener('devicechange', () => {
-        void loadDevices();
-      });
+      navigator.mediaDevices.addEventListener('devicechange', onDeviceChange);
     }
   }
 
-  async function loadDevices() {
+  function dispose() {
+    if (!initialized) return;
+    initialized = false;
+    if (navigator.mediaDevices?.removeEventListener) {
+      navigator.mediaDevices.removeEventListener('devicechange', onDeviceChange);
+    }
+    void stopStream();
+  }
+
+  async function loadDevices(requestPermission = false) {
     try {
-      const list = await client.listInputDevices();
+      const list = await client.listInputDevices(requestPermission);
       devices.value = list;
       if (!selectedDeviceId.value || !list.some((d) => d.deviceId === selectedDeviceId.value)) {
         selectedDeviceId.value = list[0]?.deviceId ?? '';
@@ -80,28 +97,35 @@ export const useMobileStore = defineStore('mobile', () => {
   }
 
   async function startStream(testMode = false) {
+    if (isStarting || isStreaming.value) return;
     errorMsg.value = null;
     if (!passcode.value.trim()) {
       errorMsg.value = 'Enter the Stream Passcode shown on your desktop.';
       return;
     }
+    isStarting = true;
     isTestMode.value = testMode;
     muted.value = pushToTalk.value;
+    client.setMuted(muted.value);
 
-    await keepAlive.start();
     try {
+      await keepAlive.start();
       await client.start(
         passcode.value.trim(),
         selectedDeviceId.value || null,
         preset.value,
         testMode,
       );
-      if (muted.value) client.setMuted(true);
-      await loadDevices();
+      await loadDevices(false);
     } catch (err) {
       errorMsg.value = err instanceof Error ? err.message : String(err);
       client.stop();
       await keepAlive.stop();
+      isTestMode.value = false;
+      muted.value = false;
+      clientRttMs.value = 0;
+    } finally {
+      isStarting = false;
     }
   }
 
@@ -110,10 +134,12 @@ export const useMobileStore = defineStore('mobile', () => {
     await keepAlive.stop();
     isTestMode.value = false;
     muted.value = false;
+    clientRttMs.value = 0;
     remoteTelemetry.value = null;
   }
 
   function setMuted(next: boolean) {
+    if (muted.value === next) return;
     muted.value = next;
     client.setMuted(next);
     if ('vibrate' in navigator) {
@@ -154,6 +180,7 @@ export const useMobileStore = defineStore('mobile', () => {
     isMobileDevice: keepAlive.isMobileDevice,
     dismissOled: keepAlive.dismissOled,
     init,
+    dispose,
     loadDevices,
     startStream,
     stopStream,

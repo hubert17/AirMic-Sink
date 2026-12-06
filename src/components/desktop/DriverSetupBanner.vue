@@ -16,30 +16,38 @@ const store = useDesktopStore();
         <div>
           <h2 class="text-sm font-semibold text-amber-200">Virtual Audio Driver Required</h2>
           <p class="mt-0.5 text-xs text-amber-200/80">
-            No virtual audio bus (BlackHole or VB-Cable) was detected. Install BlackHole 2ch so
-            Teams, Zoom, or Webex can select AirMic as a microphone.
+            <template v-if="store.isWindows">
+              No virtual audio cable (VB-Cable or VoiceMeeter) was detected. Download
+              <strong>{{ store.state.driverStatus.recommendedDriverName }}</strong>, extract the ZIP
+              and run <code class="text-amber-100">VBCABLE_Setup</code> as Administrator, then click
+              Rescan.
+            </template>
+            <template v-else>
+              No virtual audio bus (BlackHole or VB-Cable) was detected. Install BlackHole 2ch so
+              Teams, Zoom, or Webex can select AirMic as a microphone.
+            </template>
           </p>
         </div>
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
         <button
-          v-if="store.state.driverStatus.homebrewAvailable"
+          v-if="store.state.driverStatus.autoInstallAvailable"
           type="button"
           :disabled="store.busyAction"
           class="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
-          @click="store.installBlackhole()"
+          @click="store.installVirtualDriver()"
         >
           <Terminal class="h-3.5 w-3.5" />
-          <span>1-Click Install BlackHole 2ch</span>
+          <span>{{ store.state.driverStatus.installButtonLabel || '1-Click Install' }}</span>
         </button>
         <button
           type="button"
           class="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/30 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-zinc-800"
-          @click="store.openBlackholeDownload()"
+          @click="store.openDriverDownload()"
         >
           <Download class="h-3.5 w-3.5" />
-          <span>Download .pkg</span>
+          <span>{{ store.state.driverStatus.downloadButtonLabel || 'Download Driver' }}</span>
         </button>
         <button
           type="button"

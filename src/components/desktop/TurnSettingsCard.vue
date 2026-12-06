@@ -53,12 +53,17 @@ async function saveTurn() {
             username: customUser.value.trim(),
           },
   };
-  await store.setTurnSettings(turn, secretInput.value.trim() ? secretInput.value : undefined);
-  secretInput.value = '';
-  savedNotice.value = true;
-  window.setTimeout(() => {
-    savedNotice.value = false;
-  }, 1800);
+  const ok = await store.setTurnSettings(
+    turn,
+    secretInput.value.trim() ? secretInput.value : undefined,
+  );
+  if (ok) {
+    secretInput.value = '';
+    savedNotice.value = true;
+    window.setTimeout(() => {
+      savedNotice.value = false;
+    }, 1800);
+  }
 }
 </script>
 

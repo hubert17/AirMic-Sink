@@ -1,12 +1,13 @@
-use crate::sdp::force_sdp_opus_fmtp;
+use crate::sdp::{extract_opus_payload_type, force_sdp_opus_fmtp};
 use crate::upstream::{OutgoingAudioConfig, spawn_upstream_worker};
 use airmic_audio::jitter_buffer::RtpAudioPacket;
 use airmic_audio::pipeline::{AcousticProbeState, AudioPlayoutWorker};
 use airmic_audio::{AudioRuntimeControls, AudioSink, AudioSource, TARGET_SAMPLE_RATE};
 use airmic_protocol::{
-    AudioPreset, ClientToServerMessage, DataChannelMessage, IceCandidatePayload, IceServerEntry,
+    AudioPreset, ClientToServerMessage, DataChannelMessage, IceCandidatePayload,
     ReceiverTelemetrySnapshot, ServerToClientMessage, ensure_candidate_prefix,
 };
+use airmic_server::ice_endpoint::IceServerResolver;
 use airmic_server::ws_hub::InProcessSignalingBridge;
 use anyhow::Result;
 use parking_lot::Mutex;
@@ -23,9 +24,10 @@ use rtc::rtp_transceiver::rtp_sender::{
 };
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
 use webrtc::data_channel::{DataChannel, DataChannelEvent};
 use webrtc::media_stream::track_local::TrackLocal;
 use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
@@ -52,18 +54,17 @@ pub struct ReceiverEngineConfig {
     pub output_sink_uid: Option<String>,
     pub input_capture_uid: Option<String>,
     pub logs_dir: PathBuf,
-    pub ice_servers: Vec<IceServerEntry>,
+    pub ice_resolver: Arc<IceServerResolver>,
     pub sink_factory: SinkFactory,
     pub source_factory: Option<SourceFactory>,
 }
 
 struct ActivePeer {
+    id: u64,
     pc: Arc<dyn PeerConnection>,
     stop_tx: watch::Sender<bool>,
     data_channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
     impulse_tx: Option<mpsc::UnboundedSender<()>>,
-    remote_ready: bool,
-    pending_candidates: Vec<RTCIceCandidateInit>,
 }
 
 impl ActivePeer {
@@ -73,24 +74,41 @@ impl ActivePeer {
     }
 }
 
+impl Drop for ActivePeer {
+    fn drop(&mut self) {
+        let _ = self.stop_tx.send(true);
+    }
+}
+
 pub struct ReceiverEngineHandle {
     cancel_tx: watch::Sender<bool>,
     state_rx: watch::Receiver<SessionState>,
     probe_trigger_tx: mpsc::UnboundedSender<()>,
+    current_ice_type: Arc<Mutex<String>>,
+    last_rtt_ms: Arc<Mutex<f32>>,
+    has_upstream: Arc<AtomicBool>,
+    task_handle: Option<JoinHandle<()>>,
 }
 
 impl ReceiverEngineHandle {
     pub fn start(
         bridge: Arc<InProcessSignalingBridge>,
-        mut sig_rx: mpsc::UnboundedReceiver<ClientToServerMessage>,
+        mut sig_rx: mpsc::Receiver<ClientToServerMessage>,
         controls: Arc<AudioRuntimeControls>,
         cfg: ReceiverEngineConfig,
     ) -> Self {
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
         let (state_tx, state_rx) = watch::channel(SessionState::WaitingForClient);
         let (probe_trigger_tx, mut probe_trigger_rx) = mpsc::unbounded_channel::<()>();
+        let current_ice_type = Arc::new(Mutex::new("unknown".to_string()));
+        let last_rtt_ms = Arc::new(Mutex::new(0.0_f32));
+        let has_upstream = Arc::new(AtomicBool::new(false));
 
-        tokio::spawn(async move {
+        let ice_type_task = current_ice_type.clone();
+        let rtt_task = last_rtt_ms.clone();
+        let has_upstream_task = has_upstream.clone();
+
+        let task_handle = tokio::spawn(async move {
             let probe_state = Arc::new(AcousticProbeState::default());
 
             // Initialize playout worker immediately so sink is hot & ready with zero startup glitch
@@ -125,15 +143,15 @@ impl ReceiverEngineHandle {
             };
             let playout = Arc::new(Mutex::new(Some(playout)));
 
-            #[cfg(target_os = "macos")]
-            let mut _app_nap_guard: Option<airmic_audio::macos::qos::LatencyActivityGuard> = None;
+            let mut _latency_guard: Option<airmic_audio::platform::LatencyActivityGuard> = None;
 
-            let (peer_lost_tx, mut peer_lost_rx) = mpsc::unbounded_channel::<String>();
+            let (peer_lost_tx, mut peer_lost_rx) = mpsc::unbounded_channel::<(u64, String)>();
+            let active_peer_id = Arc::new(AtomicU64::new(0));
+            let mut next_peer_id = 1_u64;
             let mut active_peer: Option<ActivePeer> = None;
-            let current_ice_type = Arc::new(Mutex::new("unknown".to_string()));
-            let last_rtt_ms = Arc::new(Mutex::new(0.0_f32));
 
             let mut telem_interval = tokio::time::interval(Duration::from_millis(33)); // ~30Hz
+            telem_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
             loop {
                 tokio::select! {
@@ -143,9 +161,6 @@ impl ReceiverEngineHandle {
                         }
                     }
                     Some(()) = probe_trigger_rx.recv() => {
-                        if let Some(p) = playout.lock().as_ref() {
-                            p.arm_latency_probe();
-                        }
                         if let Some(peer) = active_peer.as_ref()
                             && let Some(tx) = peer.impulse_tx.as_ref()
                         {
@@ -155,22 +170,33 @@ impl ReceiverEngineHandle {
                     _ = telem_interval.tick() => {
                         let dc_opt = active_peer.as_ref().and_then(|p| p.data_channel.lock().clone());
                         if let Some(dc) = dc_opt {
-                            let ice_type = current_ice_type.lock().clone();
-                            let rtt = *last_rtt_ms.lock();
+                            let ice_type = ice_type_task.lock().clone();
+                            let rtt = *rtt_task.lock();
                             let snap = build_telemetry_snapshot(&controls, rtt, ice_type);
                             let msg = DataChannelMessage::ReceiverTelemetry(snap);
                             if let Ok(txt) = serde_json::to_string(&msg) {
-                                let _ = dc.send_text(&txt).await;
+                                let _ = tokio::time::timeout(
+                                    Duration::from_millis(40),
+                                    dc.send_text(&txt),
+                                )
+                                .await;
                             }
                         }
                     }
-                    Some(reason) = peer_lost_rx.recv() => {
+                    Some((lost_id, reason)) = peer_lost_rx.recv() => {
+                        if active_peer.as_ref().map(|p| p.id) != Some(lost_id) {
+                            // Stale PeerConnection event from an already-replaced session; ignore
+                            continue;
+                        }
                         tracing::warn!("WebRTC session ended: {reason}");
+                        active_peer_id.store(0, Ordering::Release);
                         if let Some(peer) = active_peer.take() {
                             peer.shutdown().await;
                         }
-                        #[cfg(target_os = "macos")]
-                        { _app_nap_guard = None; }
+                        _latency_guard = None;
+                        has_upstream_task.store(false, Ordering::Release);
+                        *ice_type_task.lock() = "unknown".to_string();
+                        *rtt_task.lock() = 0.0;
                         controls.reset_session_stats();
                         let _ = state_tx.send(SessionState::WaitingForClient);
                     }
@@ -180,12 +206,11 @@ impl ReceiverEngineHandle {
                         };
                         match msg {
                             ClientToServerMessage::Offer { sdp, preset, is_test, ice_restart } => {
-                                if let Some(p) = playout.lock().as_ref() {
-                                    p.set_preset(preset);
-                                }
-
                                 // Reuse existing PeerConnection on ICE restart if present!
                                 if ice_restart && let Some(peer) = active_peer.as_mut() {
+                                    if let Some(p) = playout.lock().as_ref() {
+                                        p.set_preset(preset);
+                                    }
                                     match handle_ice_restart(&peer.pc, &sdp, preset).await {
                                         Ok(answer_sdp) => {
                                             bridge.send_to_mobile(ServerToClientMessage::Answer { sdp: answer_sdp });
@@ -198,12 +223,29 @@ impl ReceiverEngineHandle {
                                     }
                                 }
 
+                                // Clear previous peer completely and reset playout jitter/ASRC/DSP state
+                                active_peer_id.store(0, Ordering::Release);
                                 if let Some(prev) = active_peer.take() {
                                     prev.shutdown().await;
                                 }
+                                _latency_guard = None;
+                                has_upstream_task.store(false, Ordering::Release);
+                                *ice_type_task.lock() = "unknown".to_string();
+                                *rtt_task.lock() = 0.0;
+                                controls.reset_session_stats();
+                                let _ = state_tx.send(SessionState::WaitingForClient);
+                                if let Some(p) = playout.lock().as_ref() {
+                                    p.reset_session(preset);
+                                }
+
+                                let peer_id = next_peer_id;
+                                next_peer_id = next_peer_id.wrapping_add(1).max(1);
+                                active_peer_id.store(peer_id, Ordering::Release);
 
                                 match create_peer_session(
                                     OfferArgs {
+                                        peer_id,
+                                        active_peer_id: active_peer_id.clone(),
                                         offer_sdp: sdp,
                                         preset,
                                         is_test,
@@ -211,24 +253,27 @@ impl ReceiverEngineHandle {
                                         bridge: bridge.clone(),
                                         controls: controls.clone(),
                                         playout: playout.clone(),
+                                        probe_state: probe_state.clone(),
                                         peer_lost_tx: peer_lost_tx.clone(),
                                         state_tx: state_tx.clone(),
-                                        ice_type_out: current_ice_type.clone(),
-                                        rtt_out: last_rtt_ms.clone(),
+                                        ice_type_out: ice_type_task.clone(),
+                                        rtt_out: rtt_task.clone(),
                                     }
                                 ).await {
                                     Ok(new_peer) => {
-                                        #[cfg(target_os = "macos")]
-                                        {
-                                            _app_nap_guard = Some(
-                                                airmic_audio::macos::qos::LatencyActivityGuard::acquire(
-                                                    "AirMic low-latency WebRTC audio streaming",
-                                                ),
-                                            );
-                                        }
+                                        _latency_guard = Some(
+                                            airmic_audio::platform::LatencyActivityGuard::acquire(
+                                                "AirMic low-latency WebRTC audio streaming",
+                                            ),
+                                        );
+                                        has_upstream_task.store(
+                                            new_peer.impulse_tx.is_some(),
+                                            Ordering::Release,
+                                        );
                                         active_peer = Some(new_peer);
                                     }
                                     Err(err) => {
+                                        active_peer_id.store(0, Ordering::Release);
                                         tracing::error!("Failed handling SDP Offer: {err}");
                                         bridge.send_to_mobile(ServerToClientMessage::Error {
                                             message: err.to_string(),
@@ -247,10 +292,8 @@ impl ReceiverEngineHandle {
                                         username_fragment: None,
                                         ..Default::default()
                                     };
-                                    if peer.remote_ready {
-                                        let _ = peer.pc.add_ice_candidate(init).await;
-                                    } else {
-                                        peer.pending_candidates.push(init);
+                                    if let Err(err) = peer.pc.add_ice_candidate(init).await {
+                                        tracing::debug!("Ignoring remote ICE candidate error: {err}");
                                     }
                                 }
                             }
@@ -260,11 +303,14 @@ impl ReceiverEngineHandle {
                 }
             }
 
+            active_peer_id.store(0, Ordering::Release);
+            has_upstream_task.store(false, Ordering::Release);
             if let Some(peer) = active_peer.take() {
                 peer.shutdown().await;
             }
-            if let Some(mut worker) = playout.lock().take() {
-                worker.stop();
+            let worker_opt = playout.lock().take();
+            if let Some(mut worker) = worker_opt {
+                let _ = tokio::task::spawn_blocking(move || worker.stop()).await;
             }
             let _ = state_tx.send(SessionState::Stopped);
         });
@@ -273,11 +319,27 @@ impl ReceiverEngineHandle {
             cancel_tx,
             state_rx,
             probe_trigger_tx,
+            current_ice_type,
+            last_rtt_ms,
+            has_upstream,
+            task_handle: Some(task_handle),
         }
     }
 
     pub fn state(&self) -> SessionState {
         *self.state_rx.borrow()
+    }
+
+    pub fn current_rtt_ms(&self) -> f32 {
+        *self.last_rtt_ms.lock()
+    }
+
+    pub fn current_ice_type(&self) -> String {
+        self.current_ice_type.lock().clone()
+    }
+
+    pub fn has_upstream(&self) -> bool {
+        self.has_upstream.load(Ordering::Acquire)
     }
 
     pub fn trigger_acoustic_latency_probe(&self) {
@@ -286,6 +348,18 @@ impl ReceiverEngineHandle {
 
     pub fn stop(&self) {
         let _ = self.cancel_tx.send(true);
+    }
+
+    pub async fn shutdown(mut self) {
+        let _ = self.cancel_tx.send(true);
+        if let Some(mut handle) = self.task_handle.take()
+            && tokio::time::timeout(Duration::from_secs(3), &mut handle)
+                .await
+                .is_err()
+        {
+            handle.abort();
+            let _ = handle.await;
+        }
     }
 }
 
@@ -319,6 +393,8 @@ pub fn build_telemetry_snapshot(
 }
 
 struct OfferArgs<'a> {
+    peer_id: u64,
+    active_peer_id: Arc<AtomicU64>,
     offer_sdp: String,
     preset: AudioPreset,
     is_test: bool,
@@ -326,25 +402,36 @@ struct OfferArgs<'a> {
     bridge: Arc<InProcessSignalingBridge>,
     controls: Arc<AudioRuntimeControls>,
     playout: Arc<Mutex<Option<AudioPlayoutWorker>>>,
-    peer_lost_tx: mpsc::UnboundedSender<String>,
+    probe_state: Arc<AcousticProbeState>,
+    peer_lost_tx: mpsc::UnboundedSender<(u64, String)>,
     state_tx: watch::Sender<SessionState>,
     ice_type_out: Arc<Mutex<String>>,
     rtt_out: Arc<Mutex<f32>>,
 }
 
 struct PeerEventHandler {
+    peer_id: u64,
+    active_peer_id: Arc<AtomicU64>,
     preset: AudioPreset,
     is_test: bool,
     bridge: Arc<InProcessSignalingBridge>,
     controls: Arc<AudioRuntimeControls>,
     playout: Arc<Mutex<Option<AudioPlayoutWorker>>>,
-    peer_lost_tx: mpsc::UnboundedSender<String>,
+    peer_lost_tx: mpsc::UnboundedSender<(u64, String)>,
     state_tx: watch::Sender<SessionState>,
     data_channel_slot: Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
     ice_type_out: Arc<Mutex<String>>,
     rtt_out: Arc<Mutex<f32>>,
+    stop_rx: watch::Receiver<bool>,
     capture_started: Arc<AtomicBool>,
     upstream_args: Option<UpstreamStartArgs>,
+}
+
+impl PeerEventHandler {
+    #[inline]
+    fn is_current(&self) -> bool {
+        self.peer_id == self.active_peer_id.load(Ordering::Acquire)
+    }
 }
 
 struct UpstreamStartArgs {
@@ -352,6 +439,7 @@ struct UpstreamStartArgs {
     capture_uid: String,
     local_track: Arc<TrackLocalStaticSample>,
     payload_type: Arc<std::sync::atomic::AtomicU8>,
+    probe: Arc<AcousticProbeState>,
     logs_dir: PathBuf,
     stop_rx: watch::Receiver<bool>,
     impulse_rx: Mutex<Option<mpsc::UnboundedReceiver<()>>>,
@@ -360,14 +448,19 @@ struct UpstreamStartArgs {
 #[async_trait::async_trait]
 impl PeerConnectionEventHandler for PeerEventHandler {
     async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
+        if !self.is_current() {
+            return;
+        }
         if let Ok(json_cand) = event.candidate.to_json()
             && !json_cand.candidate.trim().is_empty()
         {
             let formatted = ensure_candidate_prefix(&json_cand.candidate);
             let cand_type = format!("{:?}", event.candidate.typ).to_lowercase();
-            let mut ice_t = self.ice_type_out.lock();
-            if *ice_t == "unknown" || cand_type == "host" {
-                *ice_t = cand_type;
+            {
+                let mut ice_t = self.ice_type_out.lock();
+                if *ice_t == "unknown" {
+                    *ice_t = cand_type;
+                }
             }
             self.bridge.send_to_mobile(ServerToClientMessage::Candidate {
                 candidate: IceCandidatePayload {
@@ -382,6 +475,9 @@ impl PeerConnectionEventHandler for PeerEventHandler {
     async fn on_ice_gathering_state_change(&self, _state: RTCIceGatheringState) {}
 
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        if !self.is_current() {
+            return;
+        }
         tracing::debug!("[WebRTC] PeerConnection state: {state}");
         match state {
             RTCPeerConnectionState::Connected => {
@@ -399,8 +495,9 @@ impl PeerConnectionEventHandler for PeerEventHandler {
                         is_test_mode: self.is_test,
                         preset: self.preset,
                         local_track: up.local_track.clone(),
-                        payload_type: up.payload_type.load(Ordering::Relaxed),
+                        payload_type: up.payload_type.clone(),
                         controls: self.controls.clone(),
+                        probe: up.probe.clone(),
                         logs_dir: up.logs_dir.clone(),
                         stop_rx: up.stop_rx.clone(),
                         impulse_rx,
@@ -410,97 +507,137 @@ impl PeerConnectionEventHandler for PeerEventHandler {
             RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => {
                 let _ = self
                     .peer_lost_tx
-                    .send(format!("WebRTC connection {state}"));
+                    .send((self.peer_id, format!("WebRTC connection {state}")));
             }
             _ => {}
         }
     }
 
     async fn on_data_channel(&self, dc: Arc<dyn DataChannel>) {
+        if !self.is_current() {
+            return;
+        }
         let dc_slot = self.data_channel_slot.clone();
         let controls = self.controls.clone();
         let playout = self.playout.clone();
         let rtt_out = self.rtt_out.clone();
+        let peer_id = self.peer_id;
+        let active_peer_id = self.active_peer_id.clone();
+        let mut stop_rx = self.stop_rx.clone();
 
         tokio::spawn(async move {
-            while let Some(ev) = dc.poll().await {
-                match ev {
-                    DataChannelEvent::OnOpen => {
-                        *dc_slot.lock() = Some(dc.clone());
-                    }
-                    DataChannelEvent::OnMessage(msg) => {
-                        let txt = String::from_utf8_lossy(&msg.data);
-                        if let Ok(parsed) = serde_json::from_str::<DataChannelMessage>(&txt) {
-                            match parsed {
-                                DataChannelMessage::SetMute { muted } => {
-                                    controls.set_mute_incoming(muted);
-                                }
-                                DataChannelMessage::SetPreset { preset } => {
-                                    if let Some(p) = playout.lock().as_ref() {
-                                        p.set_preset(preset);
-                                    }
-                                }
-                                DataChannelMessage::LatencyProbePing { id, sent_ms } => {
-                                    let pong = DataChannelMessage::LatencyProbePong { id, sent_ms };
-                                    if let Ok(s) = serde_json::to_string(&pong) {
-                                        let _ = dc.send_text(&s).await;
-                                    }
-                                }
-                                DataChannelMessage::LatencyProbePong { sent_ms, .. } => {
-                                    let now_ms = std::time::SystemTime::now()
-                                        .duration_since(std::time::UNIX_EPOCH)
-                                        .unwrap_or_default()
-                                        .as_millis() as u64;
-                                    if now_ms >= sent_ms {
-                                        *rtt_out.lock() = (now_ms - sent_ms) as f32;
-                                    }
-                                }
-                                DataChannelMessage::ClientTelemetry { muted, .. } => {
-                                    controls.set_mute_incoming(muted);
-                                }
-                                _ => {}
-                            }
+            loop {
+                tokio::select! {
+                    res = stop_rx.changed() => {
+                        if res.is_err() || *stop_rx.borrow() {
+                            break;
                         }
                     }
-                    DataChannelEvent::OnClose => {
-                        let mut g = dc_slot.lock();
-                        *g = None;
-                        break;
+                    maybe_ev = dc.poll() => {
+                        let Some(ev) = maybe_ev else {
+                            break;
+                        };
+                        if peer_id != active_peer_id.load(Ordering::Acquire) {
+                            break;
+                        }
+                        match ev {
+                            DataChannelEvent::OnOpen => {
+                                *dc_slot.lock() = Some(dc.clone());
+                            }
+                            DataChannelEvent::OnMessage(msg) => {
+                                let txt = String::from_utf8_lossy(&msg.data);
+                                if let Ok(parsed) = serde_json::from_str::<DataChannelMessage>(&txt) {
+                                    match parsed {
+                                        DataChannelMessage::SetMute { muted } => {
+                                            controls.set_mute_incoming(muted);
+                                        }
+                                        DataChannelMessage::SetPreset { preset } => {
+                                            if let Some(p) = playout.lock().as_ref() {
+                                                p.set_preset(preset);
+                                            }
+                                        }
+                                        DataChannelMessage::LatencyProbePing { id, sent_ms } => {
+                                            let pong = DataChannelMessage::LatencyProbePong { id, sent_ms };
+                                            if let Ok(s) = serde_json::to_string(&pong) {
+                                                let _ = dc.send_text(&s).await;
+                                            }
+                                        }
+                                        DataChannelMessage::LatencyProbePong { sent_ms, .. } => {
+                                            let now_ms = std::time::SystemTime::now()
+                                                .duration_since(std::time::UNIX_EPOCH)
+                                                .unwrap_or_default()
+                                                .as_millis() as u64;
+                                            if now_ms >= sent_ms {
+                                                *rtt_out.lock() = (now_ms - sent_ms) as f32;
+                                            }
+                                        }
+                                        DataChannelMessage::ClientTelemetry { muted, .. } => {
+                                            controls.set_mute_incoming(muted);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            DataChannelEvent::OnClose => {
+                                let mut g = dc_slot.lock();
+                                *g = None;
+                                break;
+                            }
+                            _ => {}
+                        }
                     }
-                    _ => {}
                 }
             }
         });
     }
 
     async fn on_track(&self, track: Arc<dyn TrackRemote>) {
-        if track.kind().await != RtpCodecKind::Audio {
+        if !self.is_current() || track.kind().await != RtpCodecKind::Audio {
             return;
         }
         let playout = self.playout.clone();
+        let peer_id = self.peer_id;
+        let active_peer_id = self.active_peer_id.clone();
+        let mut stop_rx = self.stop_rx.clone();
+
         tokio::spawn(async move {
             let mut first = true;
-            while let Some(ev) = track.poll().await {
-                match ev {
-                    TrackRemoteEvent::OnRtpPacket(pkt) => {
-                        if pkt.payload.is_empty() {
-                            continue;
-                        }
-                        if first {
-                            first = false;
-                            tracing::info!("First incoming Opus RTP packet received from mobile client.");
-                        }
-                        if let Some(worker) = playout.lock().as_ref() {
-                            worker.push_rtp_packet(RtpAudioPacket {
-                                seq: pkt.header.sequence_number,
-                                timestamp: pkt.header.timestamp,
-                                arrival: Instant::now(),
-                                payload: pkt.payload.to_vec(),
-                            });
+            loop {
+                tokio::select! {
+                    res = stop_rx.changed() => {
+                        if res.is_err() || *stop_rx.borrow() {
+                            break;
                         }
                     }
-                    TrackRemoteEvent::OnEnded => break,
-                    _ => {}
+                    maybe_ev = track.poll() => {
+                        let Some(ev) = maybe_ev else {
+                            break;
+                        };
+                        if peer_id != active_peer_id.load(Ordering::Acquire) {
+                            break;
+                        }
+                        match ev {
+                            TrackRemoteEvent::OnRtpPacket(pkt) => {
+                                if pkt.payload.is_empty() {
+                                    continue;
+                                }
+                                if first {
+                                    first = false;
+                                    tracing::info!("First incoming Opus RTP packet received from mobile client.");
+                                }
+                                if let Some(worker) = playout.lock().as_ref() {
+                                    worker.push_rtp_packet(RtpAudioPacket {
+                                        seq: pkt.header.sequence_number,
+                                        timestamp: pkt.header.timestamp,
+                                        arrival: Instant::now(),
+                                        payload: pkt.payload.to_vec(),
+                                    });
+                                }
+                            }
+                            TrackRemoteEvent::OnEnded => break,
+                            _ => {}
+                        }
+                    }
                 }
             }
         });
@@ -539,14 +676,10 @@ async fn create_peer_session(args: OfferArgs<'_>) -> Result<ActivePeer> {
         RtpCodecKind::Audio,
     )?;
 
-    let registry = register_default_interceptors(
-        Registry::new(),
-        &mut media_engine,
-    )?;
+    let registry = register_default_interceptors(Registry::new(), &mut media_engine)?;
 
-    let rtc_ice_servers: Vec<RTCIceServer> = args
-        .cfg
-        .ice_servers
+    let resolved_ice = args.cfg.ice_resolver.resolve().await;
+    let rtc_ice_servers: Vec<RTCIceServer> = resolved_ice
         .iter()
         .map(|e| RTCIceServer {
             urls: e.urls.clone(),
@@ -609,14 +742,18 @@ async fn create_peer_session(args: OfferArgs<'_>) -> Result<ActivePeer> {
             capture_uid: uid,
             local_track: track.clone(),
             payload_type: negotiated_pt.clone(),
+            probe: args.probe_state,
             logs_dir: args.cfg.logs_dir.clone(),
-            stop_rx,
+            stop_rx: stop_rx.clone(),
             impulse_rx: Mutex::new(Some(impulse_rx)),
         }),
         _ => None,
     };
+    let has_upstream = upstream_args.is_some();
 
     let handler = Arc::new(PeerEventHandler {
+        peer_id: args.peer_id,
+        active_peer_id: args.active_peer_id,
         preset: args.preset,
         is_test: args.is_test,
         bridge: args.bridge.clone(),
@@ -627,6 +764,7 @@ async fn create_peer_session(args: OfferArgs<'_>) -> Result<ActivePeer> {
         data_channel_slot: data_channel_slot.clone(),
         ice_type_out: args.ice_type_out,
         rtt_out: args.rtt_out,
+        stop_rx,
         capture_started: Arc::new(AtomicBool::new(false)),
         upstream_args,
     });
@@ -655,13 +793,16 @@ async fn create_peer_session(args: OfferArgs<'_>) -> Result<ActivePeer> {
 
     let answer = pc.create_answer(None).await?;
     let tuned_answer_sdp = force_sdp_opus_fmtp(&answer.sdp, args.preset);
+    if let Some(pt) = extract_opus_payload_type(&tuned_answer_sdp) {
+        negotiated_pt.store(pt, Ordering::Release);
+    }
     pc.set_local_description(answer).await?;
 
     if let Some(sender) = sender_opt
         && let Ok(params) = sender.get_parameters().await
         && let Some(codec) = params.rtp_parameters.codecs.first()
     {
-        negotiated_pt.store(codec.payload_type, Ordering::Relaxed);
+        negotiated_pt.store(codec.payload_type, Ordering::Release);
     }
 
     args.bridge.send_to_mobile(ServerToClientMessage::Answer {
@@ -669,11 +810,10 @@ async fn create_peer_session(args: OfferArgs<'_>) -> Result<ActivePeer> {
     });
 
     Ok(ActivePeer {
+        id: args.peer_id,
         pc,
         stop_tx,
         data_channel: data_channel_slot,
-        impulse_tx: Some(impulse_tx),
-        remote_ready: true,
-        pending_candidates: Vec::new(),
+        impulse_tx: if has_upstream { Some(impulse_tx) } else { None },
     })
 }

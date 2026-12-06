@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "provider", rename_all = "camelCase")]
+#[serde(tag = "provider", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum TurnProvider {
     CloudflareRealtime {
+        #[serde(alias = "key_id")]
         key_id: String,
     },
     Custom {

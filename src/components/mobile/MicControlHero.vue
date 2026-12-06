@@ -15,8 +15,9 @@ function onMainTap() {
   store.setMuted(!store.muted);
 }
 
-function onPttDown() {
+function onPttDown(ev: PointerEvent) {
   if (!store.pushToTalk) return;
+  (ev.currentTarget as HTMLElement | null)?.setPointerCapture?.(ev.pointerId);
   store.setMuted(false);
 }
 
@@ -59,13 +60,14 @@ function onPttUp() {
     <!-- Giant thumb-friendly Mute / PTT button -->
     <button
       type="button"
-      class="relative flex h-36 w-36 select-none flex-col items-center justify-center rounded-full border-2 transition-transform active:scale-95"
+      class="relative flex h-36 w-36 touch-none select-none flex-col items-center justify-center rounded-full border-2 transition-transform active:scale-95"
       :class="
         store.muted
           ? 'border-rose-500/50 bg-rose-500/15 text-rose-200 shadow-[0_0_35px_rgba(244,63,94,0.2)]'
           : 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200 shadow-[0_0_40px_rgba(16,185,129,0.25)]'
       "
       @click="onMainTap"
+      @contextmenu.prevent
       @pointerdown="onPttDown"
       @pointerup="onPttUp"
       @pointercancel="onPttUp"

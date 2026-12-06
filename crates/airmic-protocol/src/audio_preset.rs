@@ -100,8 +100,8 @@ impl AudioPreset {
         let stereo = u8::from(s.channels == 2);
         let cbr = u8::from(matches!(self, Self::TravelResilient));
         format!(
-            "minptime={};ptime={};useinbandfec={};stereo={};sprop-stereo={};usedtx=0;cbr={};maxaveragebitrate={};maxplaybackrate=48000;sprop-maxcapturerate=48000",
-            s.ptime_ms, s.ptime_ms, fec, stereo, stereo, cbr, s.bitrate_bps
+            "minptime={};useinbandfec={};stereo={};sprop-stereo={};usedtx=0;cbr={};maxaveragebitrate={};maxplaybackrate=48000;sprop-maxcapturerate=48000",
+            s.ptime_ms, fec, stereo, stereo, cbr, s.bitrate_bps
         )
     }
 

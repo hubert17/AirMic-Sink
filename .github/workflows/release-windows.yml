@@ -1,0 +1,150 @@
+name: Release Windows Installers (x64 & ARM64)
+
+on:
+  push:
+    tags:
+      - 'v*-win*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Windows release tag name (e.g. v2.0.0-win)'
+        required: false
+        default: 'v2.0.0-win'
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-release:
+    name: Prepare GitHub Release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ inputs.tag || 'v2.0.0-win' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ensure GitHub Release exists before parallel uploads
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "AirMic-Sink $TAG (Windows 11 x64 & ARM64)" \
+              --target "${{ github.sha }}" \
+              --notes "Preparing Windows 11 (x64 & ARM64) installers for $TAG..."
+          fi
+
+  release:
+    name: Release (${{ matrix.name }})
+    needs: prepare-release
+    runs-on: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows 11 x64
+            platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: --target x86_64-pc-windows-msvc
+          - name: Windows 11 ARM64
+            platform: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            args: --target aarch64-pc-windows-msvc --bundles nsis
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Setup MSVC ARM64 environment for Windows ARM64
+        if: matrix.target == 'aarch64-pc-windows-msvc'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: arm64
+
+      - name: Ensure Clang is on PATH for ring on Windows ARM64
+        if: matrix.target == 'aarch64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          if (!(Get-Command clang -ErrorAction SilentlyContinue)) {
+            $llvmBin = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\Llvm\*\bin\clang.exe" -ErrorAction SilentlyContinue |
+              Select-Object -First 1 -ExpandProperty DirectoryName
+            if (!$llvmBin) {
+              $llvmBin = Get-ChildItem "C:\Program Files*\LLVM\bin\clang.exe" -ErrorAction SilentlyContinue |
+                Select-Object -First 1 -ExpandProperty DirectoryName
+            }
+            if (!$llvmBin) {
+              winget install --id LLVM.LLVM -e --accept-source-agreements --accept-package-agreements
+              $llvmBin = "C:\Program Files\LLVM\bin"
+            }
+            if ($llvmBin -and (Test-Path $llvmBin)) {
+              "$llvmBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run frontend tests and build embedded web assets
+        run: |
+          npm run test
+          npm run build
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --target ${{ matrix.target }}
+
+      - name: Build & Upload Windows Desktop Installers
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: ${{ matrix.args }}
+          tagName: ${{ needs.prepare-release.outputs.tag }}
+          releaseName: 'AirMic-Sink ${{ needs.prepare-release.outputs.tag }} (Windows 11 x64 & ARM64)'
+          releaseBody: |
+            ## AirMic-Sink ${{ needs.prepare-release.outputs.tag }} — Windows 11 (x64 & ARM64) Release
+
+            ### Requirements
+            - **Windows:** Windows 11 (`x64` or `ARM64`) + **VB-Audio Virtual Cable** (`https://vb-audio.com/Cable/`) for virtual mic injection (2-way return audio uses driverless **WASAPI Loopback** with zero extra cables!)
+            - **Mobile Client:** Modern iOS Safari or Android Chrome/Edge (no native mobile install needed)
+            - **Remote Access:** **Cloudflare Tunnel (`cloudflared`)** running natively or in Docker Desktop
+
+            ---
+
+            ### Installation & First-Run Setup (Windows 11 x64 & ARM64)
+            1. Download the Windows installer for your architecture:
+               - **Windows x64:** `AirMic_*_x64_en-US.msi` or `AirMic_*_x64-setup.exe`
+               - **Windows ARM64 (Snapdragon / Copilot+ PC):** `AirMic_*_arm64-setup.exe`
+            2. Install **VB-Audio Virtual Cable** (`https://vb-audio.com/Cable/`): extract the ZIP, run **`VBCABLE_Setup_x64.exe`** (or **`VBCABLE_Setup.exe`**) **as Administrator**, then click **Rescan** in AirMic.
+            3. Point native `cloudflared` to `http://127.0.0.1:8443` (or Docker `cloudflared` to `http://host.docker.internal:8443`) and save your `https://...` tunnel URL in **Pair / Tunnel**.
+            4. In Teams / Zoom / Discord:
+               - Set **Microphone** to **`CABLE Output (VB-Audio Virtual Cable)`** (AirMic injects into `CABLE Input` via WASAPI Exclusive / Low-Latency Shared).
+               - *(Optional driverless 2-way return audio)* Select **`Default System Output (WASAPI Loopback)`** under **Return Audio Capture** in AirMic—no extra virtual cables required!
+          releaseDraft: false
+          prerelease: false

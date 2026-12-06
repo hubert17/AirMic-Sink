@@ -1,16 +1,17 @@
 use airmic_audio::opus_codec::OpusAudioEncoder;
+use airmic_audio::pipeline::AcousticProbeState;
 use airmic_audio::{AudioRuntimeControls, AudioSource, TARGET_SAMPLE_RATE, compute_rms_f32};
 use airmic_protocol::AudioPreset;
 use bytes::Bytes;
 use parking_lot::Mutex;
+use rtc::media::Sample;
 use std::collections::VecDeque;
+use std::io::BufWriter;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
-use rtc::media::Sample;
-use rtc::rtp_transceiver::PayloadType;
 use webrtc::media_stream::Track;
 use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
 
@@ -26,8 +27,9 @@ pub struct OutgoingAudioConfig {
     pub is_test_mode: bool,
     pub preset: AudioPreset,
     pub local_track: Arc<TrackLocalStaticSample>,
-    pub payload_type: PayloadType,
+    pub payload_type: Arc<AtomicU8>,
     pub controls: Arc<AudioRuntimeControls>,
+    pub probe: Arc<AcousticProbeState>,
     pub logs_dir: PathBuf,
     pub stop_rx: watch::Receiver<bool>,
     pub impulse_rx: mpsc::UnboundedReceiver<()>,
@@ -45,6 +47,7 @@ pub fn spawn_upstream_worker(cfg: OutgoingAudioConfig) {
         local_track,
         payload_type,
         controls,
+        probe,
         logs_dir,
         stop_rx,
         mut impulse_rx,
@@ -61,37 +64,55 @@ pub fn spawn_upstream_worker(cfg: OutgoingAudioConfig) {
             return;
         };
 
-        let mut impulse_pending = false;
+        let cached_impulse = encode_latency_impulse(preset).ok();
+        let impulse_dur = Duration::from_millis(preset.spec().ptime_ms as u64);
+        let mut impulse_open = true;
+
         loop {
             tokio::select! {
-                _ = stop_writer.changed() => {
-                    if *stop_writer.borrow() {
+                res = stop_writer.changed() => {
+                    if res.is_err() || *stop_writer.borrow() {
                         break;
                     }
                 }
-                maybe_imp = impulse_rx.recv() => {
-                    if maybe_imp.is_some() {
-                        impulse_pending = true;
+                maybe_imp = impulse_rx.recv(), if impulse_open => {
+                    match maybe_imp {
+                        Some(()) => {
+                            if let Some(ref imp) = cached_impulse {
+                                probe.arm();
+                                let sample = Sample {
+                                    data: imp.clone(),
+                                    duration: impulse_dur,
+                                    ..Sample::new(Instant::now())
+                                };
+                                let pt = payload_type.load(Ordering::Acquire);
+                                if local_track
+                                    .sample_writer(ssrc, pt)
+                                    .write_sample(&sample)
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                        None => {
+                            impulse_open = false;
+                        }
                     }
                 }
                 maybe_pkt = opus_rx.recv() => {
-                    let Some((mut data, duration)) = maybe_pkt else {
+                    let Some((data, duration)) = maybe_pkt else {
                         break;
                     };
-                    if impulse_pending {
-                        impulse_pending = false;
-                        // Encode a crisp 10ms 2kHz acoustic impulse packet to measure end-to-end RTT
-                        if let Ok(imp) = encode_latency_impulse(preset) {
-                            data = imp;
-                        }
-                    }
                     let sample = Sample {
                         data,
                         duration,
                         ..Sample::new(Instant::now())
                     };
+                    let pt = payload_type.load(Ordering::Acquire);
                     if local_track
-                        .sample_writer(ssrc, payload_type)
+                        .sample_writer(ssrc, pt)
                         .write_sample(&sample)
                         .await
                         .is_err()
@@ -139,26 +160,21 @@ pub fn spawn_upstream_worker(cfg: OutgoingAudioConfig) {
 
             let mut stereo_read = vec![0.0_f32; 4096];
             let mut converted = Vec::<f32>::with_capacity(4096);
+            let mut resampler = LinearResampler::new(src_rate, TARGET_SAMPLE_RATE, spec.channels);
             let mut pcm_queue = VecDeque::<f32>::with_capacity(TARGET_SAMPLE_RATE as usize * 2);
             let mut pcm_frame = vec![0.0_f32; frame_samples_total];
             let mut opus_out = vec![0_u8; 1275];
 
             let loopback = Arc::new(Mutex::new(LoopbackRecorder::new()));
 
-            while !*stop_rx.borrow() {
+            while stop_rx.has_changed().is_ok() && !*stop_rx.borrow() {
                 let n = source.read_stereo_f32(&mut stereo_read);
                 if n == 0 {
                     source.wait_for_data(Duration::from_millis(8));
                     continue;
                 }
 
-                resample_stereo_to_target(
-                    &stereo_read[..n],
-                    src_rate,
-                    TARGET_SAMPLE_RATE,
-                    spec.channels,
-                    &mut converted,
-                );
+                resampler.process(&stereo_read[..n], &mut converted);
 
                 if is_test_mode {
                     let rms = compute_rms_f32(&converted);
@@ -167,7 +183,7 @@ pub fn spawn_upstream_worker(cfg: OutgoingAudioConfig) {
                         let mut lb = loopback.lock();
                         if rms >= SILENCE_THRESHOLD {
                             lb.last_active = Instant::now();
-                            if !lb.is_recording && !lb.is_playing.load(Ordering::Relaxed) {
+                            if !lb.is_recording && !lb.is_playing.load(Ordering::Acquire) {
                                 lb.recorded.clear();
                                 lb.is_recording = true;
                                 tracing::info!("Test Loopback: Speech detected, recording...");
@@ -175,14 +191,18 @@ pub fn spawn_upstream_worker(cfg: OutgoingAudioConfig) {
                         }
                         if lb.is_recording {
                             lb.recorded.extend_from_slice(&converted);
-                            let max_samples =
-                                TARGET_SAMPLE_RATE as usize * spec.channels as usize * MAX_TEST_RECORD_SECONDS;
+                            let max_samples = TARGET_SAMPLE_RATE as usize
+                                * spec.channels as usize
+                                * MAX_TEST_RECORD_SECONDS;
                             if lb.recorded.len() >= max_samples
-                                || lb.last_active.elapsed().as_secs_f64() >= SILENCE_DURATION_LIMIT_SECS
+                                || lb.last_active.elapsed().as_secs_f64()
+                                    >= SILENCE_DURATION_LIMIT_SECS
                             {
                                 lb.is_recording = false;
                                 let data = std::mem::take(&mut lb.recorded);
                                 if !data.is_empty() {
+                                    // Mark playing synchronously under the lock to prevent re-trigger races
+                                    lb.is_playing.store(true, Ordering::Release);
                                     trigger_pb = Some(data);
                                 }
                             }
@@ -191,28 +211,47 @@ pub fn spawn_upstream_worker(cfg: OutgoingAudioConfig) {
 
                     if let Some(pcm_rec) = trigger_pb {
                         let wav_path = logs_dir.join("loopback_test.wav");
-                        if let Err(err) = write_loopback_wav(&wav_path, &pcm_rec, spec.channels) {
-                            tracing::warn!("Failed writing loopback_test.wav: {err}");
-                        } else {
-                            tracing::info!("Test Loopback saved to {}", wav_path.display());
-                        }
                         let lb_ref = loopback.clone();
                         let tx_pb = opus_tx.clone();
                         let mut stop_pb = stop_rx.clone();
-                        std::thread::spawn(move || {
-                            play_recorded_loopback(
-                                pcm_rec,
-                                spec.channels,
-                                preset,
-                                frame_per_ch,
-                                tx_pb,
-                                &lb_ref,
-                                &mut stop_pb,
-                            );
-                        });
+                        if std::thread::Builder::new()
+                            .name("airmic-loopback-pb".to_string())
+                            .spawn(move || {
+                                struct PlayingGuard(Arc<AtomicBool>);
+                                impl Drop for PlayingGuard {
+                                    fn drop(&mut self) {
+                                        self.0.store(false, Ordering::Release);
+                                    }
+                                }
+                                let flag = lb_ref.lock().is_playing.clone();
+                                let _guard = PlayingGuard(flag);
+
+                                if let Err(err) =
+                                    write_loopback_wav(&wav_path, &pcm_rec, spec.channels)
+                                {
+                                    tracing::warn!("Failed writing loopback_test.wav: {err}");
+                                } else {
+                                    tracing::info!(
+                                        "Test Loopback saved to {}",
+                                        wav_path.display()
+                                    );
+                                }
+                                play_recorded_loopback(
+                                    pcm_rec,
+                                    spec.channels,
+                                    preset,
+                                    frame_per_ch,
+                                    tx_pb,
+                                    &mut stop_pb,
+                                );
+                            })
+                            .is_err()
+                        {
+                            loopback.lock().is_playing.store(false, Ordering::Release);
+                        }
                     }
 
-                    if !loopback.lock().is_playing.load(Ordering::Relaxed) {
+                    if !loopback.lock().is_playing.load(Ordering::Acquire) {
                         pcm_queue.extend(converted.iter().copied());
                         let silent = if spec.channels == 1 {
                             Bytes::from_static(&SILENT_OPUS_MONO)
@@ -221,7 +260,13 @@ pub fn spawn_upstream_worker(cfg: OutgoingAudioConfig) {
                         };
                         while pcm_queue.len() >= frame_samples_total {
                             pcm_queue.drain(..frame_samples_total);
-                            let _ = opus_tx.try_send((silent.clone(), Duration::from_millis(frame_ms)));
+                            if let Err(mpsc::error::TrySendError::Closed(_)) =
+                                opus_tx.try_send((silent.clone(), Duration::from_millis(frame_ms)))
+                            {
+                                source.stop();
+                                controls.clear_outgoing_vu();
+                                return;
+                            }
                         }
                     } else {
                         pcm_queue.clear();
@@ -243,13 +288,19 @@ pub fn spawn_upstream_worker(cfg: OutgoingAudioConfig) {
                         && len > 0
                     {
                         let bytes = Bytes::copy_from_slice(&opus_out[..len]);
-                        let _ = opus_tx.try_send((bytes, Duration::from_millis(frame_ms)));
+                        if let Err(mpsc::error::TrySendError::Closed(_)) =
+                            opus_tx.try_send((bytes, Duration::from_millis(frame_ms)))
+                        {
+                            source.stop();
+                            controls.clear_outgoing_vu();
+                            return;
+                        }
                     }
                 }
             }
 
             source.stop();
-            controls.store_outgoing_vu(0.0);
+            controls.clear_outgoing_vu();
         })
         .ok();
 }
@@ -278,10 +329,8 @@ fn play_recorded_loopback(
     preset: AudioPreset,
     frame_per_ch: usize,
     opus_tx: mpsc::Sender<(Bytes, Duration)>,
-    lb: &Arc<Mutex<LoopbackRecorder>>,
     stop_rx: &mut watch::Receiver<bool>,
 ) {
-    lb.lock().is_playing.store(true, Ordering::Relaxed);
     let spec = preset.spec();
     let Ok(mut enc) = OpusAudioEncoder::new(
         TARGET_SAMPLE_RATE,
@@ -289,7 +338,6 @@ fn play_recorded_loopback(
         preset.is_voice(),
         spec.bitrate_bps as i32,
     ) else {
-        lb.lock().is_playing.store(false, Ordering::Relaxed);
         return;
     };
 
@@ -300,7 +348,7 @@ fn play_recorded_loopback(
     let mut sent = 0_u64;
     let start = Instant::now();
 
-    while offset < pcm.len() && !*stop_rx.borrow() {
+    while offset < pcm.len() && stop_rx.has_changed().is_ok() && !*stop_rx.borrow() {
         let n = frame_len.min(pcm.len() - offset);
         if n < frame_len {
             frame_buf.fill(0.0);
@@ -308,11 +356,14 @@ fn play_recorded_loopback(
         frame_buf[..n].copy_from_slice(&pcm[offset..offset + n]);
         if let Ok(len) = enc.encode_float(&frame_buf, &mut opus_out)
             && len > 0
+            && opus_tx
+                .blocking_send((
+                    Bytes::copy_from_slice(&opus_out[..len]),
+                    Duration::from_millis(spec.ptime_ms as u64),
+                ))
+                .is_err()
         {
-            let _ = opus_tx.blocking_send((
-                Bytes::copy_from_slice(&opus_out[..len]),
-                Duration::from_millis(spec.ptime_ms as u64),
-            ));
+            break;
         }
         offset += frame_len;
         sent += 1;
@@ -322,7 +373,6 @@ fn play_recorded_loopback(
             std::thread::sleep(target - elapsed);
         }
     }
-    lb.lock().is_playing.store(false, Ordering::Relaxed);
 }
 
 fn encode_latency_impulse(preset: AudioPreset) -> anyhow::Result<Bytes> {
@@ -344,51 +394,92 @@ fn encode_latency_impulse(preset: AudioPreset) -> anyhow::Result<Bytes> {
             pcm[f * ch + c] = s;
         }
     }
-    let mut out = vec![0_u8; 512];
+    let mut out = vec![0_u8; 1275];
     let len = enc.encode_float(&pcm, &mut out)?;
     Ok(Bytes::copy_from_slice(&out[..len]))
 }
 
-fn resample_stereo_to_target(
-    stereo_in: &[f32],
+struct LinearResampler {
     src_rate: u32,
     dst_rate: u32,
-    target_channels: u16,
-    out: &mut Vec<f32>,
-) {
-    out.clear();
-    let src_frames = stereo_in.len() / 2;
-    if src_frames == 0 {
-        return;
-    }
-    let ch = target_channels.clamp(1, 2) as usize;
+    channels: usize,
+    phase: f64,
+    prev_l: f32,
+    prev_r: f32,
+    has_prev: bool,
+}
 
-    if src_rate == dst_rate {
-        out.reserve(src_frames * ch);
-        for f in 0..src_frames {
-            let l = stereo_in[f * 2];
-            let r = stereo_in[f * 2 + 1];
-            if ch == 1 {
-                out.push(((l + r) * 0.5).clamp(-1.0, 1.0));
-            } else {
-                out.push(l.clamp(-1.0, 1.0));
-                out.push(r.clamp(-1.0, 1.0));
-            }
+impl LinearResampler {
+    fn new(src_rate: u32, dst_rate: u32, target_channels: u16) -> Self {
+        let safe_src = if src_rate == 0 { dst_rate.max(8_000) } else { src_rate };
+        Self {
+            src_rate: safe_src,
+            dst_rate: dst_rate.max(8_000),
+            channels: target_channels.clamp(1, 2) as usize,
+            phase: 0.0,
+            prev_l: 0.0,
+            prev_r: 0.0,
+            has_prev: false,
         }
-        return;
     }
 
-    let ratio = (dst_rate as f64) / (src_rate as f64);
-    let dst_frames = ((src_frames as f64) * ratio) as usize;
-    out.reserve(dst_frames * ch);
-    for i in 0..dst_frames {
-        let pos = (i as f64) / ratio;
-        let f0 = (pos.floor() as usize).min(src_frames - 1);
-        let f1 = (f0 + 1).min(src_frames - 1);
-        let w = (pos - f0 as f64) as f32;
-        let l = stereo_in[f0 * 2] * (1.0 - w) + stereo_in[f1 * 2] * w;
-        let r = stereo_in[f0 * 2 + 1] * (1.0 - w) + stereo_in[f1 * 2 + 1] * w;
-        if ch == 1 {
+    fn process(&mut self, stereo_in: &[f32], out: &mut Vec<f32>) {
+        out.clear();
+        let src_frames = stereo_in.len() / 2;
+        if src_frames == 0 {
+            return;
+        }
+
+        if self.src_rate == self.dst_rate {
+            out.reserve(src_frames * self.channels);
+            for f in 0..src_frames {
+                let l = stereo_in[f * 2];
+                let r = stereo_in[f * 2 + 1];
+                self.push_frame(out, l, r);
+            }
+            return;
+        }
+
+        let step = (self.src_rate as f64) / (self.dst_rate as f64);
+        let max_out = ((src_frames as f64 / step).ceil() as usize + 2) * self.channels;
+        out.reserve(max_out);
+
+        if !self.has_prev {
+            self.prev_l = stereo_in[0];
+            self.prev_r = stereo_in[1];
+            self.has_prev = true;
+            self.phase = 0.0;
+        }
+
+        // Virtual timeline: index 0 is (prev_l, prev_r), indices 1..=src_frames are stereo_in[0..]
+        let limit = src_frames as f64;
+        while self.phase < limit {
+            let i0 = self.phase.floor() as usize;
+            let frac = (self.phase - i0 as f64) as f32;
+            let (l0, r0) = if i0 == 0 {
+                (self.prev_l, self.prev_r)
+            } else {
+                let idx = (i0 - 1) * 2;
+                (stereo_in[idx], stereo_in[idx + 1])
+            };
+            let (l1, r1) = {
+                let idx = i0.min(src_frames - 1) * 2;
+                (stereo_in[idx], stereo_in[idx + 1])
+            };
+            let l = l0 + (l1 - l0) * frac;
+            let r = r0 + (r1 - r0) * frac;
+            self.push_frame(out, l, r);
+            self.phase += step;
+        }
+
+        self.phase -= limit;
+        self.prev_l = stereo_in[(src_frames - 1) * 2];
+        self.prev_r = stereo_in[(src_frames - 1) * 2 + 1];
+    }
+
+    #[inline]
+    fn push_frame(&self, out: &mut Vec<f32>, l: f32, r: f32) {
+        if self.channels == 1 {
             out.push(((l + r) * 0.5).clamp(-1.0, 1.0));
         } else {
             out.push(l.clamp(-1.0, 1.0));
@@ -404,11 +495,38 @@ fn write_loopback_wav(path: &std::path::Path, samples: &[f32], channels: u16) ->
         bits_per_sample: 16,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut writer = hound::WavWriter::create(path, spec)?;
+    let file = std::fs::File::create(path)?;
+    let mut writer = hound::WavWriter::new(BufWriter::new(file), spec)?;
     for &s in samples {
         let i = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
         writer.write_sample(i)?;
     }
     writer.finalize()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linear_resampler_guards_zero_rate_and_preserves_fractional_frame_count() {
+        let mut zero_guard = LinearResampler::new(0, 48_000, 1);
+        let mut out = Vec::new();
+        zero_guard.process(&[0.25, 0.25, -0.25, -0.25], &mut out);
+        assert_eq!(out.len(), 2);
+
+        // 100 chunks of 441 frames @ 44.1 kHz = 44,100 frames (1.0s) -> ~48,000 mono frames @ 48 kHz
+        let mut resampler = LinearResampler::new(44_100, 48_000, 1);
+        let chunk = vec![0.1_f32; 441 * 2];
+        let mut total_out = 0usize;
+        for _ in 0..100 {
+            resampler.process(&chunk, &mut out);
+            total_out += out.len();
+        }
+        assert!(
+            (total_out as isize - 48_000).abs() <= 2,
+            "Expected ~48000 frames, got {total_out}"
+        );
+    }
 }

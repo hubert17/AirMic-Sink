@@ -1,4 +1,4 @@
-use axum::http::{HeaderValue, StatusCode, Uri, header};
+use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use rust_embed::RustEmbed;
 
@@ -6,7 +6,11 @@ use rust_embed::RustEmbed;
 #[folder = "../../dist"]
 struct WebAssets;
 
-pub async fn serve_static_asset(uri: Uri) -> Response {
+pub async fn serve_static_asset(method: Method, uri: Uri) -> Response {
+    if method != Method::GET && method != Method::HEAD {
+        return (StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed").into_response();
+    }
+
     let raw_path = uri.path().trim_start_matches('/');
     let path = if raw_path.is_empty() {
         "index.html"
@@ -18,8 +22,11 @@ pub async fn serve_static_asset(uri: Uri) -> Response {
         return build_asset_response(path, file.data.into_owned(), false);
     }
 
-    // SPA fallback to index.html for non-asset routes
-    if !path.contains('.')
+    // SPA fallback to index.html for non-asset frontend routes only (never swallow /api or /ws)
+    let is_reserved_prefix =
+        path == "api" || path.starts_with("api/") || path == "ws" || path.starts_with("ws/");
+    if !is_reserved_prefix
+        && !path.contains('.')
         && let Some(index) = WebAssets::get("index.html")
     {
         return build_asset_response("index.html", index.data.into_owned(), true);
@@ -44,5 +51,14 @@ fn build_asset_response(path: &str, bytes: Vec<u8>, is_fallback: bool) -> Respon
     if let Ok(cc) = HeaderValue::from_str(cache_ctrl) {
         headers.insert(header::CACHE_CONTROL, cc);
     }
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::HeaderName::from_static("referrer-policy"),
+        HeaderValue::from_static("no-referrer"),
+    );
     resp
 }

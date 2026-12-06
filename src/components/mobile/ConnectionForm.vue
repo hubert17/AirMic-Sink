@@ -56,7 +56,7 @@ const PRESETS: Array<{ id: AudioPreset; title: string; subtitle: string }> = [
         <button
           type="button"
           class="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-200"
-          @click="store.loadDevices()"
+          @click="store.loadDevices(true)"
         >
           <RefreshCw class="h-3 w-3" />
           <span>Refresh</span>

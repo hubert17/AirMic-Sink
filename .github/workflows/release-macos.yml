@@ -1,0 +1,94 @@
+name: Release macOS Installer
+
+on:
+  push:
+    tags:
+      - 'v*-mac*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'macOS release tag name (e.g. v2.0.0-mac)'
+        required: false
+        default: 'v2.0.0-mac'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Release (macOS Apple Silicon)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-aarch64-apple-darwin
+
+      - name: Ensure CMake is installed for Opus build
+        run: command -v cmake >/dev/null || brew install cmake
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run frontend tests and build embedded web assets
+        run: |
+          npm run test
+          npm run build
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace --target aarch64-apple-darwin
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ inputs.tag || 'v2.0.0-mac' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build & Upload macOS Desktop Installer
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: --target aarch64-apple-darwin
+          tagName: ${{ steps.meta.outputs.tag }}
+          releaseName: 'AirMic-Sink ${{ steps.meta.outputs.tag }} (macOS Apple Silicon)'
+          releaseBody: |
+            ## AirMic-Sink ${{ steps.meta.outputs.tag }} — macOS Apple Silicon Release
+
+            ### Requirements
+            - **macOS:** macOS 12.0 (Monterey) or newer on **Apple Silicon** (`arm64`) + **BlackHole 2ch** (1-click install via Homebrew inside the app)
+            - **Mobile Client:** Modern iOS Safari or Android Chrome/Edge (no native mobile install needed)
+            - **Remote Access:** **Cloudflare Tunnel (`cloudflared`)** running in OrbStack/Docker or natively
+
+            ---
+
+            ### Installation & First-Run Setup (macOS Apple Silicon)
+            1. Download **`AirMic_*_aarch64.dmg`**, open it, and drag **AirMic.app** into `/Applications`.
+            2. **Clear macOS Gatekeeper Quarantine (Required Once):**
+               ```bash
+               xattr -cr /Applications/AirMic.app
+               ```
+            3. Launch **AirMic.app** and install **BlackHole 2ch** from the setup banner (or `brew install --cask blackhole-2ch`), then click **Rescan**.
+            4. Route `cloudflared` to `http://host.docker.internal:8443` (OrbStack/Docker) or `http://127.0.0.1:8443` (native) and save your `https://...` tunnel URL in **Pair / Tunnel**.
+            5. Set **Microphone** in Teams / Zoom to **BlackHole 2ch** *(optional 2-way return audio via VB-Cable or BlackHole 16ch)*.
+          releaseDraft: false
+          prerelease: false

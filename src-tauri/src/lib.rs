@@ -2,23 +2,20 @@ mod config;
 mod logging;
 mod tray;
 
-use airmic_audio::macos::coreaudio::{
-    CoreAudioVirtualSink, CoreAudioVirtualSource, DeviceChangeWatcher, enumerate_virtual_devices,
-    sanitize_routing_selection, select_default_routing,
-};
-use airmic_audio::macos::driver_setup::{
-    BLACKHOLE_DOWNLOAD_URL, DriverSetupStatus, check_driver_setup_status,
-    install_blackhole_via_brew,
+use airmic_audio::platform::{
+    DeviceChangeWatcher, check_driver_setup_status_from_devices, create_virtual_sink,
+    create_virtual_source, enumerate_virtual_devices,
+    install_virtual_driver as install_platform_driver, missing_virtual_sink_message,
+    sanitize_routing_selection, select_default_routing, virtual_driver_download_url,
 };
 use airmic_audio::test_tone::SineWaveTestRunner;
 use airmic_audio::{
-    AudioRuntimeControls, AudioSink, AudioSource, DspSettings, VirtualAudioDevice,
+    AudioRuntimeControls, DriverSetupStatus, DspSettings, VirtualAudioDevice,
 };
 use airmic_protocol::{ReceiverTelemetrySnapshot, TurnConfig};
 use airmic_rtc::{
     ReceiverEngineConfig, ReceiverEngineHandle, SessionState, build_telemetry_snapshot,
 };
-use airmic_server::ice_endpoint::resolve_ice_servers;
 use airmic_server::ws_hub::InProcessSignalingBridge;
 use airmic_server::{EmbeddedServerHandle, ServerConfig};
 use config::{
@@ -104,13 +101,11 @@ impl AppState {
         let secrets = self.secrets.lock().clone();
 
         let Some(output_uid) = cfg.output_sink_uid.clone() else {
-            let msg =
-                "No virtual audio output sink selected. Install BlackHole 2ch first.".to_string();
+            let msg = missing_virtual_sink_message().to_string();
             *self.last_server_error.lock() = Some(msg.clone());
             return Err(msg);
         };
 
-        let ice_servers = resolve_ice_servers(&cfg.turn, &secrets.turn_secret).await;
         let (bridge, sig_rx) = InProcessSignalingBridge::new();
         let bridge = Arc::new(bridge);
 
@@ -118,6 +113,7 @@ impl AppState {
             ServerConfig {
                 port: cfg.server_port,
                 bind_all_interfaces: cfg.bind_all_interfaces,
+                public_tunnel_url: cfg.public_tunnel_url.clone(),
                 passcode: secrets.stream_passcode.clone(),
                 turn: cfg.turn.clone(),
                 turn_secret: secrets.turn_secret.clone(),
@@ -141,14 +137,10 @@ impl AppState {
                 output_sink_uid: Some(output_uid),
                 input_capture_uid: cfg.input_capture_uid.clone(),
                 logs_dir: self.logs_dir.clone(),
-                ice_servers,
-                sink_factory: Arc::new(move |_| {
-                    Ok(Box::new(CoreAudioVirtualSink::new(ctrl_for_sink.clone()))
-                        as Box<dyn AudioSink>)
-                }),
+                ice_resolver: srv.ice_resolver(),
+                sink_factory: Arc::new(move |_| Ok(create_virtual_sink(ctrl_for_sink.clone()))),
                 source_factory: Some(Arc::new(move |_| {
-                    Ok(Box::new(CoreAudioVirtualSource::new(ctrl_for_src.clone()))
-                        as Box<dyn AudioSource>)
+                    Ok(create_virtual_source(ctrl_for_src.clone()))
                 })),
             },
         );
@@ -160,14 +152,45 @@ impl AppState {
 
     pub async fn stop_server(&self) {
         *self.last_server_error.lock() = None;
-        if let Some(rtc) = self.rtc_handle.lock().take() {
-            rtc.stop();
+        let rtc_opt = self.rtc_handle.lock().take();
+        if let Some(rtc) = rtc_opt {
+            rtc.shutdown().await;
         }
-        let mut srv_guard = self.server_handle.lock().await;
-        if let Some(mut srv) = srv_guard.take() {
-            srv.stop();
+        let srv_opt = self.server_handle.lock().await.take();
+        if let Some(srv) = srv_opt {
+            srv.shutdown().await;
         }
         self.controls.reset_session_stats();
+    }
+
+    pub fn telemetry_payload(&self) -> TelemetryEventPayload {
+        let server_running = self.is_server_running();
+        let (session_status, rtt_ms, ice_type) = match self.rtc_handle.lock().as_ref() {
+            Some(rtc) => {
+                let status = match rtc.state() {
+                    SessionState::Stopped => "Stopped".to_string(),
+                    SessionState::WaitingForClient => "Waiting for Phone".to_string(),
+                    SessionState::Connected(p) => format!("Streaming · {}", p.label()),
+                };
+                (status, rtc.current_rtt_ms(), rtc.current_ice_type())
+            }
+            None => (
+                if server_running {
+                    "Waiting for Phone".to_string()
+                } else {
+                    "Idle".to_string()
+                },
+                0.0,
+                "unknown".to_string(),
+            ),
+        };
+
+        TelemetryEventPayload {
+            session_status,
+            server_running,
+            muted: self.controls.is_mute_incoming(),
+            telemetry: build_telemetry_snapshot(&self.controls, rtt_ms, ice_type),
+        }
     }
 
     pub fn snapshot(&self) -> AppStateSnapshot {
@@ -221,6 +244,8 @@ impl AppState {
         let magic_link = format!("{base_url}/#key={}", secrets.stream_passcode);
         let orbstack_origin = format!("http://host.docker.internal:{}", cfg.server_port);
 
+        let driver_status = check_driver_setup_status_from_devices(&devices);
+
         AppStateSnapshot {
             server_running,
             server_addr,
@@ -235,7 +260,7 @@ impl AppState {
             magic_link,
             orbstack_origin,
             virtual_devices: devices,
-            driver_status: check_driver_setup_status(),
+            driver_status,
         }
     }
 }
@@ -319,8 +344,10 @@ async fn set_custom_passcode(
 }
 
 #[tauri::command]
-fn rescan_virtual_devices(state: tauri::State<'_, AppState>) -> AppStateSnapshot {
-    let updated = enumerate_virtual_devices();
+async fn rescan_virtual_devices(state: tauri::State<'_, AppState>) -> Result<AppStateSnapshot, String> {
+    let updated = tokio::task::spawn_blocking(enumerate_virtual_devices)
+        .await
+        .map_err(|e| e.to_string())?;
     {
         let mut cfg = state.config.lock();
         let prev_empty = state.virtual_devices.lock().is_empty();
@@ -339,7 +366,7 @@ fn rescan_virtual_devices(state: tauri::State<'_, AppState>) -> AppStateSnapshot
         save_config(&cfg);
     }
     *state.virtual_devices.lock() = updated;
-    state.snapshot()
+    Ok(state.snapshot())
 }
 
 #[tauri::command]
@@ -369,20 +396,32 @@ async fn set_audio_routing(
 }
 
 #[tauri::command]
-async fn install_blackhole(state: tauri::State<'_, AppState>) -> Result<AppStateSnapshot, String> {
-    tokio::task::spawn_blocking(install_blackhole_via_brew)
+async fn install_virtual_driver(
+    state: tauri::State<'_, AppState>,
+) -> Result<AppStateSnapshot, String> {
+    tokio::task::spawn_blocking(install_platform_driver)
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
 
-    Ok(rescan_virtual_devices(state))
+    rescan_virtual_devices(state).await
+}
+
+#[tauri::command]
+fn open_driver_download(app: AppHandle) -> Result<(), String> {
+    app.opener()
+        .open_url(virtual_driver_download_url(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn install_blackhole(state: tauri::State<'_, AppState>) -> Result<AppStateSnapshot, String> {
+    install_virtual_driver(state).await
 }
 
 #[tauri::command]
 fn open_blackhole_download(app: AppHandle) -> Result<(), String> {
-    app.opener()
-        .open_url(BLACKHOLE_DOWNLOAD_URL, None::<&str>)
-        .map_err(|e| e.to_string())
+    open_driver_download(app)
 }
 
 #[tauri::command]
@@ -392,12 +431,18 @@ fn set_mute(muted: bool, state: tauri::State<'_, AppState>) -> bool {
 }
 
 #[tauri::command]
-fn set_output_gain(gain_pct: f32, state: tauri::State<'_, AppState>) -> f32 {
+fn set_output_gain(
+    gain_pct: f32,
+    persist: Option<bool>,
+    state: tauri::State<'_, AppState>,
+) -> f32 {
     let clamped = gain_pct.clamp(0.0, 150.0);
     state.controls.set_output_gain(clamped / 100.0);
     let mut cfg = state.config.lock();
     cfg.output_gain_pct = clamped;
-    save_config(&cfg);
+    if persist.unwrap_or(true) {
+        save_config(&cfg);
+    }
     clamped
 }
 
@@ -455,7 +500,7 @@ async fn toggle_440hz_test(state: tauri::State<'_, AppState>) -> Result<AppState
         .clone()
         .ok_or_else(|| "No virtual output sink selected.".to_string())?;
 
-    let sink = Box::new(CoreAudioVirtualSink::new(state.controls.clone()));
+    let sink = create_virtual_sink(state.controls.clone());
     let runner = SineWaveTestRunner::start(sink, &output_uid, state.controls.clone())
         .map_err(|e| format!("Failed starting 440 Hz test: {e}"))?;
     *state.sine_test.lock() = Some(runner);
@@ -465,6 +510,12 @@ async fn toggle_440hz_test(state: tauri::State<'_, AppState>) -> Result<AppState
 #[tauri::command]
 fn run_latency_probe(state: tauri::State<'_, AppState>) -> Result<(), String> {
     if let Some(rtc) = state.rtc_handle.lock().as_ref() {
+        if !rtc.has_upstream() {
+            return Err(
+                "Enable Return Audio Capture (or use Test Loopback mode) before measuring acoustic latency."
+                    .to_string(),
+            );
+        }
         rtc.trigger_acoustic_latency_probe();
         Ok(())
     } else {
@@ -528,8 +579,7 @@ fn toggle_maximize_height(
     Ok(())
 }
 
-#[tauri::command]
-fn copy_to_clipboard(text: String) -> Result<(), String> {
+pub(crate) fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         use std::io::Write;
@@ -554,23 +604,43 @@ fn copy_to_clipboard(text: String) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
+        use windows::Win32::Foundation::{GlobalFree, HANDLE};
+        use windows::Win32::System::DataExchange::{
+            CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        };
+        use windows::Win32::System::Memory::{
+            GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
+        };
 
-        let mut child = Command::new("clip")
-            .stdin(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Failed launching clip: {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(text.as_bytes())
-                .map_err(|e| format!("Failed writing to clip: {e}"))?;
+        const CF_UNICODETEXT: u32 = 13;
+        struct ClipboardGuard;
+        impl Drop for ClipboardGuard {
+            fn drop(&mut self) {
+                let _ = unsafe { CloseClipboard() };
+            }
         }
-        let status = child
-            .wait()
-            .map_err(|e| format!("Failed waiting on clip: {e}"))?;
-        if !status.success() {
-            return Err("clip exited with non-zero status".to_string());
+
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let byte_len = wide.len() * std::mem::size_of::<u16>();
+
+        unsafe {
+            OpenClipboard(None).map_err(|e| format!("OpenClipboard failed: {e}"))?;
+            let _guard = ClipboardGuard;
+            EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len)
+                .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
+            let ptr = GlobalLock(hmem) as *mut u16;
+            if ptr.is_null() {
+                let _ = GlobalFree(Some(hmem));
+                return Err("GlobalLock returned null".to_string());
+            }
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+            let _ = GlobalUnlock(hmem);
+
+            if let Err(err) = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hmem.0))) {
+                let _ = GlobalFree(Some(hmem));
+                return Err(format!("SetClipboardData failed: {err}"));
+            }
         }
         Ok(())
     }
@@ -579,6 +649,11 @@ fn copy_to_clipboard(text: String) -> Result<(), String> {
         let _ = text;
         Err("Clipboard command unsupported on this OS".to_string())
     }
+}
+
+#[tauri::command]
+fn copy_to_clipboard(text: String) -> Result<(), String> {
+    copy_text_to_clipboard(&text)
 }
 
 #[tauri::command]
@@ -592,6 +667,23 @@ pub fn run() {
     let support_dir = app_support_dir();
     let logs_dir = support_dir.join("logs");
     let (logs, _log_guard) = init_logging(logs_dir.clone());
+
+    #[cfg(target_os = "windows")]
+    let _single_instance_mutex = {
+        use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+        use windows::Win32::System::Threading::CreateMutexW;
+        use windows::core::w;
+        match unsafe { CreateMutexW(None, false, w!("Local\\AirMicSinkSingleInstance")) } {
+            Ok(handle) => {
+                if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+                    tracing::warn!("Another AirMic-Sink instance is already running; exiting.");
+                    return;
+                }
+                Some(handle)
+            }
+            Err(_) => None,
+        }
+    };
 
     let mut cfg = load_config();
     let secrets = load_or_create_secrets();
@@ -665,31 +757,34 @@ pub fn run() {
                 });
             }
 
-            // Background 30Hz telemetry + CoreAudio hotplug device watcher
+            // Background 30Hz telemetry + OS audio hotplug device watcher
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let watcher = DeviceChangeWatcher::new();
                 let mut tick = tokio::time::interval(Duration::from_millis(33));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
                     tick.tick().await;
-                    if watcher.take_dirty() {
-                        let updated = enumerate_virtual_devices();
+                    if watcher.take_dirty()
+                        && let Ok(updated) = tokio::task::spawn_blocking(enumerate_virtual_devices).await
+                    {
                         let st = handle.state::<AppState>();
+                        {
+                            let mut cfg = st.config.lock();
+                            let routing = sanitize_routing_selection(
+                                &updated,
+                                cfg.output_sink_uid.as_deref(),
+                                cfg.input_capture_uid.as_deref(),
+                            );
+                            cfg.output_sink_uid = routing.output_sink_uid;
+                            cfg.input_capture_uid = routing.input_capture_uid;
+                            save_config(&cfg);
+                        }
                         *st.virtual_devices.lock() = updated;
                         let _ = handle.emit("airmic://devices-changed", ());
                     }
                     let st = handle.state::<AppState>();
-                    let snap = build_telemetry_snapshot(&st.controls, 0.0, String::new());
-                    let state_snap = st.snapshot();
-                    let _ = handle.emit(
-                        "airmic://telemetry",
-                        TelemetryEventPayload {
-                            session_status: state_snap.session_status,
-                            server_running: state_snap.server_running,
-                            muted: state_snap.muted,
-                            telemetry: snap,
-                        },
-                    );
+                    let _ = handle.emit("airmic://telemetry", st.telemetry_payload());
                 }
             });
 
@@ -713,6 +808,8 @@ pub fn run() {
             set_custom_passcode,
             rescan_virtual_devices,
             set_audio_routing,
+            install_virtual_driver,
+            open_driver_download,
             install_blackhole,
             open_blackhole_download,
             set_mute,

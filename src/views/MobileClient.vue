@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted } from 'vue';
+import { onBeforeUnmount, onMounted } from 'vue';
 import { AlertCircle } from '@lucide/vue';
 import ConnectionForm from '@/components/mobile/ConnectionForm.vue';
 import MicControlHero from '@/components/mobile/MicControlHero.vue';
@@ -10,8 +10,18 @@ import { useMobileStore } from '@/stores/mobileStore';
 const store = useMobileStore();
 const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.0.0';
 
+const onPageHide = () => {
+  store.dispose();
+};
+
 onMounted(() => {
   void store.init();
+  window.addEventListener('pagehide', onPageHide);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('pagehide', onPageHide);
+  store.dispose();
 });
 </script>
 

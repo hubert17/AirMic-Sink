@@ -13,8 +13,9 @@ mod tests {
     use airmic_audio::opus_codec::OpusAudioEncoder;
     use airmic_audio::{AudioRuntimeControls, AudioSink, TARGET_SAMPLE_RATE, compute_rms_f32};
     use airmic_protocol::{
-        AudioPreset, ClientToServerMessage, IceCandidatePayload, ServerToClientMessage,
+        AudioPreset, ClientToServerMessage, IceCandidatePayload, ServerToClientMessage, TurnConfig,
     };
+    use airmic_server::ice_endpoint::IceServerResolver;
     use airmic_server::ws_hub::InProcessSignalingBridge;
     use bytes::Bytes;
     use parking_lot::Mutex;
@@ -99,8 +100,8 @@ mod tests {
     async fn end_to_end_webrtc_021_opus_to_audio_pipeline() {
         let (bridge, sig_rx) = InProcessSignalingBridge::new();
         let bridge = Arc::new(bridge);
-        let (to_client_tx, mut to_client_rx) = mpsc::unbounded_channel::<ServerToClientMessage>();
-        *bridge.active_client_tx.lock() = Some(to_client_tx);
+        let (to_client_tx, mut to_client_rx) = mpsc::channel::<ServerToClientMessage>(64);
+        bridge.set_test_active_client(to_client_tx);
 
         let controls = Arc::new(AudioRuntimeControls::new());
         let frames_written = Arc::new(Mutex::new(0_usize));
@@ -129,7 +130,7 @@ mod tests {
                 output_sink_uid: None,
                 input_capture_uid: None,
                 logs_dir: std::env::temp_dir(),
-                ice_servers: Vec::new(),
+                ice_resolver: Arc::new(IceServerResolver::new(TurnConfig::default(), String::new())),
                 sink_factory: Arc::new(move |_| {
                     Ok(Box::new(MockAudioSink {
                         controls: ctrl_ref.clone(),
@@ -173,7 +174,7 @@ mod tests {
                 .with_interceptor_registry(reg)
                 .with_handler(Arc::new(ClientHandler { cand_tx }))
                 .with_runtime(Arc::new(TokioRuntime))
-                .with_udp_addrs(vec!["127.0.0.1:0".to_string()])
+                .with_udp_addrs(vec!["0.0.0.0:0".to_string()])
                 .build()
                 .await
                 .unwrap(),
@@ -208,7 +209,7 @@ mod tests {
         client_pc.set_local_description(offer.clone()).await.unwrap();
         let _ = bridge
             .to_receiver_tx
-            .send(ClientToServerMessage::Offer {
+            .try_send(ClientToServerMessage::Offer {
                 sdp: offer.sdp,
                 preset: AudioPreset::StudioVoice,
                 is_test: false,
@@ -220,7 +221,7 @@ mod tests {
             while let Some(c) = cand_rx.recv().await {
                 let _ = bridge_cand
                     .to_receiver_tx
-                    .send(ClientToServerMessage::Candidate { candidate: c });
+                    .try_send(ClientToServerMessage::Candidate { candidate: c });
             }
         });
 
@@ -249,6 +250,9 @@ mod tests {
                                 ..Default::default()
                             })
                             .await;
+                    }
+                    ServerToClientMessage::Error { message } => {
+                        panic!("Engine returned error: {message}");
                     }
                     _ => {}
                 }

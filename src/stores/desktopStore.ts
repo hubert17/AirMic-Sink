@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { isTauriRuntime, tauriInvoke, tauriListen } from '@/composables/usePlatform';
 import type {
   AppStateSnapshot,
@@ -34,16 +34,44 @@ export const useDesktopStore = defineStore('desktop', () => {
   const errorMsg = ref<string | null>(null);
   const busyAction = ref(false);
   const pairingModalOpen = ref(false);
+  const logsDrawerExpanded = ref(false);
+
+  const uaPlatform =
+    typeof navigator !== 'undefined' && /windows/i.test(navigator.userAgent)
+      ? 'windows'
+      : typeof navigator !== 'undefined' && /macintosh|mac os x/i.test(navigator.userAgent)
+        ? 'macos'
+        : 'unknown';
+  const isMac = computed(() => (state.value?.driverStatus.platform ?? uaPlatform) === 'macos');
+  const isWindows = computed(
+    () => (state.value?.driverStatus.platform ?? uaPlatform) === 'windows',
+  );
 
   let unlistenFns: Array<() => void> = [];
   let logPollTimer = 0;
+  let initialized = false;
+  let disposed = false;
+
+  async function registerListener<T>(event: string, handler: (payload: T) => void) {
+    const unlisten = await tauriListen<T>(event, handler);
+    if (disposed) {
+      unlisten();
+    } else {
+      unlistenFns.push(unlisten);
+    }
+  }
 
   async function init() {
+    if (initialized) return;
+    initialized = true;
+    disposed = false;
+
     await refreshState();
     await refreshLogs();
+    if (disposed) return;
 
-    unlistenFns.push(
-      await tauriListen<TelemetryEventPayload>('airmic://telemetry', (payload) => {
+    await Promise.all([
+      registerListener<TelemetryEventPayload>('airmic://telemetry', (payload) => {
         telemetry.value = payload.telemetry;
         if (state.value) {
           state.value.sessionStatus = payload.sessionStatus;
@@ -51,60 +79,71 @@ export const useDesktopStore = defineStore('desktop', () => {
           state.value.muted = payload.muted;
         }
       }),
-    );
-
-    unlistenFns.push(
-      await tauriListen('airmic://state-dirty', () => {
+      registerListener('airmic://state-dirty', () => {
         void refreshState();
       }),
-    );
-
-    unlistenFns.push(
-      await tauriListen('airmic://devices-changed', () => {
-        void rescanDevices();
+      registerListener('airmic://devices-changed', () => {
+        void refreshState();
       }),
-    );
-
-    unlistenFns.push(
-      await tauriListen<boolean>('airmic://mute-changed', (muted) => {
+      registerListener<boolean>('airmic://mute-changed', (muted) => {
         if (state.value) state.value.muted = muted;
       }),
-    );
-
-    unlistenFns.push(
-      await tauriListen('airmic://copy-magic-link', () => {
+      registerListener('airmic://copy-magic-link', () => {
         if (state.value?.magicLink) {
           void copyToClipboard(state.value.magicLink);
         }
       }),
-    );
+    ]);
 
+    if (disposed) return;
     logPollTimer = window.setInterval(() => {
-      void refreshLogs();
+      if (!document.hidden && logsDrawerExpanded.value) {
+        void refreshLogs();
+      }
     }, 1000);
   }
 
   function dispose() {
+    disposed = true;
+    initialized = false;
     unlistenFns.forEach((u) => u());
     unlistenFns = [];
     clearInterval(logPollTimer);
+    logPollTimer = 0;
   }
 
   async function refreshState() {
-    state.value = await tauriInvoke<AppStateSnapshot>('get_app_state');
+    try {
+      state.value = await tauriInvoke<AppStateSnapshot>('get_app_state');
+    } catch (e) {
+      errorMsg.value = String(e);
+    }
   }
 
   async function refreshLogs() {
-    logs.value = await tauriInvoke<UiLogEntry[]>('get_logs');
+    try {
+      logs.value = await tauriInvoke<UiLogEntry[]>('get_logs');
+    } catch {
+      // Ignore transient log read errors
+    }
   }
 
   async function clearLogs() {
-    await tauriInvoke('clear_logs');
-    logs.value = [];
+    try {
+      await tauriInvoke('clear_logs');
+      logs.value = [];
+    } catch (e) {
+      errorMsg.value = String(e);
+    }
   }
 
   async function openLogsFolder() {
-    await tauriInvoke('open_logs_folder');
+    errorMsg.value = null;
+    try {
+      await tauriInvoke('open_logs_folder');
+    } catch (e) {
+      errorMsg.value = String(e);
+    }
   }
 
   async function toggleServer() {
@@ -127,18 +166,29 @@ export const useDesktopStore = defineStore('desktop', () => {
     bindAllInterfaces: boolean,
     publicTunnelUrl: string,
     autoStartServer: boolean,
-  ) {
+  ): Promise<boolean> {
     errorMsg.value = null;
-    state.value = await tauriInvoke<AppStateSnapshot>('update_server_settings', {
-      port,
-      bindAllInterfaces,
-      publicTunnelUrl,
-      autoStartServer,
-    });
+    try {
+      state.value = await tauriInvoke<AppStateSnapshot>('update_server_settings', {
+        port,
+        bindAllInterfaces,
+        publicTunnelUrl,
+        autoStartServer,
+      });
+      return true;
+    } catch (e) {
+      errorMsg.value = String(e);
+      return false;
+    }
   }
 
   async function regeneratePasscode() {
-    state.value = await tauriInvoke<AppStateSnapshot>('regenerate_passcode');
+    errorMsg.value = null;
+    try {
+      state.value = await tauriInvoke<AppStateSnapshot>('regenerate_passcode');
+    } catch (e) {
+      errorMsg.value = String(e);
+    }
   }
 
   async function setCustomPasscode(passcode: string) {
@@ -151,7 +201,12 @@ export const useDesktopStore = defineStore('desktop', () => {
   }
 
   async function rescanDevices() {
-    state.value = await tauriInvoke<AppStateSnapshot>('rescan_virtual_devices');
+    errorMsg.value = null;
+    try {
+      state.value = await tauriInvoke<AppStateSnapshot>('rescan_virtual_devices');
+    } catch (e) {
+      errorMsg.value = String(e);
+    }
   }
 
   async function setRouting(outputSinkUid: string | null, inputCaptureUid: string | null) {
@@ -166,11 +221,11 @@ export const useDesktopStore = defineStore('desktop', () => {
     }
   }
 
-  async function installBlackhole() {
+  async function installVirtualDriver() {
     errorMsg.value = null;
     busyAction.value = true;
     try {
-      state.value = await tauriInvoke<AppStateSnapshot>('install_blackhole');
+      state.value = await tauriInvoke<AppStateSnapshot>('install_virtual_driver');
     } catch (e) {
       errorMsg.value = String(e);
     } finally {
@@ -178,31 +233,65 @@ export const useDesktopStore = defineStore('desktop', () => {
     }
   }
 
+  async function openDriverDownload() {
+    errorMsg.value = null;
+    try {
+      await tauriInvoke('open_driver_download');
+    } catch (e) {
+      errorMsg.value = String(e);
+    }
+  }
+
+  async function installBlackhole() {
+    return installVirtualDriver();
+  }
+
   async function openBlackholeDownload() {
-    await tauriInvoke('open_blackhole_download');
+    return openDriverDownload();
   }
 
   async function setMute(muted: boolean) {
-    const next = await tauriInvoke<boolean>('set_mute', { muted });
-    if (state.value) state.value.muted = next;
+    errorMsg.value = null;
+    try {
+      const next = await tauriInvoke<boolean>('set_mute', { muted });
+      if (state.value) state.value.muted = next;
+    } catch (e) {
+      errorMsg.value = String(e);
+    }
   }
 
-  async function setOutputGain(gainPct: number) {
-    const next = await tauriInvoke<number>('set_output_gain', { gainPct });
-    if (state.value) state.value.config.outputGainPct = next;
+  async function setOutputGain(gainPct: number, persist = true) {
+    if (state.value) state.value.config.outputGainPct = gainPct;
+    try {
+      const next = await tauriInvoke<number>('set_output_gain', { gainPct, persist });
+      if (state.value && persist) state.value.config.outputGainPct = next;
+    } catch (e) {
+      errorMsg.value = String(e);
+    }
   }
 
   async function setDspSettings(dsp: DspSettings) {
-    const next = await tauriInvoke<DspSettings>('set_dsp_settings', { dsp });
-    if (state.value) state.value.config.dsp = next;
+    errorMsg.value = null;
+    try {
+      const next = await tauriInvoke<DspSettings>('set_dsp_settings', { dsp });
+      if (state.value) state.value.config.dsp = next;
+    } catch (e) {
+      errorMsg.value = String(e);
+    }
   }
 
-  async function setTurnSettings(turn: TurnConfig, turnSecret?: string) {
+  async function setTurnSettings(turn: TurnConfig, turnSecret?: string): Promise<boolean> {
     errorMsg.value = null;
-    state.value = await tauriInvoke<AppStateSnapshot>('set_turn_settings', {
-      turn,
-      turnSecret: turnSecret ?? null,
-    });
+    try {
+      state.value = await tauriInvoke<AppStateSnapshot>('set_turn_settings', {
+        turn,
+        turnSecret: turnSecret ?? null,
+      });
+      return true;
+    } catch (e) {
+      errorMsg.value = String(e);
+      return false;
+    }
   }
 
   async function toggle440HzTest() {
@@ -256,9 +345,13 @@ export const useDesktopStore = defineStore('desktop', () => {
     errorMsg,
     busyAction,
     pairingModalOpen,
+    logsDrawerExpanded,
+    isMac,
+    isWindows,
     init,
     dispose,
     refreshState,
+    refreshLogs,
     clearLogs,
     openLogsFolder,
     toggleServer,
@@ -267,6 +360,8 @@ export const useDesktopStore = defineStore('desktop', () => {
     setCustomPasscode,
     rescanDevices,
     setRouting,
+    installVirtualDriver,
+    openDriverDownload,
     installBlackhole,
     openBlackholeDownload,
     setMute,

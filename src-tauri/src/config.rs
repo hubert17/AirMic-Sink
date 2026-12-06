@@ -4,6 +4,7 @@ use directories::BaseDirs;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
@@ -36,6 +37,9 @@ impl Default for PersistedConfig {
             output_gain_pct: 100.0,
             dsp: DspSettings::default(),
             turn: TurnConfig::default(),
+            #[cfg(target_os = "windows")]
+            global_mute_shortcut: "Ctrl+Alt+M".to_string(),
+            #[cfg(not(target_os = "windows"))]
             global_mute_shortcut: "CommandOrControl+Shift+M".to_string(),
         }
     }
@@ -73,11 +77,14 @@ pub fn generate_passcode() -> String {
 
 pub fn app_support_dir() -> PathBuf {
     if let Some(base) = BaseDirs::new() {
+        #[cfg(target_os = "macos")]
         let dir = base
             .home_dir()
             .join("Library")
             .join("Application Support")
             .join("AirMic");
+        #[cfg(not(target_os = "macos"))]
+        let dir = base.config_dir().join("AirMic");
         let _ = fs::create_dir_all(&dir);
         return dir;
     }
@@ -95,9 +102,13 @@ pub fn load_config() -> PersistedConfig {
 }
 
 pub fn save_config(cfg: &PersistedConfig) {
-    let path = app_support_dir().join("config.json");
-    if let Ok(json) = serde_json::to_string_pretty(cfg) {
-        let _ = fs::write(path, json);
+    let dir = app_support_dir();
+    let path = dir.join("config.json");
+    let tmp_path = dir.join("config.json.tmp");
+    if let Ok(json) = serde_json::to_string_pretty(cfg)
+        && fs::write(&tmp_path, json.as_bytes()).is_ok()
+    {
+        let _ = fs::rename(&tmp_path, &path);
     }
 }
 
@@ -118,10 +129,26 @@ pub fn load_or_create_secrets() -> PersistedSecrets {
 }
 
 pub fn save_secrets(secrets: &PersistedSecrets) {
-    let path = app_support_dir().join(".secrets.json");
+    let dir = app_support_dir();
+    let path = dir.join(".secrets.json");
+    let tmp_path = dir.join(".secrets.json.tmp");
     if let Ok(json) = serde_json::to_string_pretty(secrets)
-        && fs::write(&path, json.as_bytes()).is_ok()
+        && fs::write(&tmp_path, json.as_bytes()).is_ok()
     {
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        #[cfg(unix)]
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+        let _ = fs::rename(&tmp_path, &path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_config_json_falls_back_to_default() {
+        let parsed: PersistedConfig = serde_json::from_str("{not valid json").unwrap_or_default();
+        assert_eq!(parsed.server_port, 8443);
+        assert!(parsed.auto_start_server);
     }
 }

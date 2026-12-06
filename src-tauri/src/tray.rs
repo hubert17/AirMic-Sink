@@ -49,6 +49,7 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
         .menu(&menu)
+        .show_menu_on_left_click(false)
         .tooltip("AirMic-Sink")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "tray_show" => show_main_window(app),
@@ -72,8 +73,13 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 });
             }
             "tray_copy_link" => {
-                let _ = app.emit("airmic://copy-magic-link", ());
-                show_main_window(app);
+                let state = app.state::<AppState>();
+                let link = state.snapshot().magic_link;
+                if let Err(err) = crate::copy_text_to_clipboard(&link) {
+                    tracing::warn!("Native tray clipboard copy failed ({err}); falling back to webview.");
+                    let _ = app.emit("airmic://copy-magic-link", ());
+                    show_main_window(app);
+                }
             }
             "tray_quit" => {
                 let handle = app.clone();

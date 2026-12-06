@@ -128,14 +128,47 @@ export function rewriteSdpOpusFmtp(sdp: string, preset: AudioPreset): string {
   const stereo = cfg.channels === 2 ? 1 : 0;
   const fec = cfg.useFec ? 1 : 0;
   const cbr = preset === 'travelResilient' ? 1 : 0;
-  const params = `minptime=${cfg.ptimeMs};ptime=${cfg.ptimeMs};useinbandfec=${fec};stereo=${stereo};sprop-stereo=${stereo};usedtx=0;cbr=${cbr};maxaveragebitrate=${cfg.bitrateBps};maxplaybackrate=48000;sprop-maxcapturerate=48000`;
+  const params = `minptime=${cfg.ptimeMs};useinbandfec=${fec};stereo=${stereo};sprop-stereo=${stereo};usedtx=0;cbr=${cbr};maxaveragebitrate=${cfg.bitrateBps};maxplaybackrate=48000;sprop-maxcapturerate=48000`;
 
-  const fmtpRe = new RegExp(`a=fmtp:${pt}\\s+.*`);
-  if (fmtpRe.test(sdp)) {
-    return sdp.replace(fmtpRe, `a=fmtp:${pt} ${params}`);
+  const lines = sdp.split(/\r?\n/);
+  const hasTrailingEmpty = lines.length > 0 && lines[lines.length - 1] === '';
+  if (hasTrailingEmpty) lines.pop();
+
+  const fmtpRe = new RegExp(`^a=fmtp:${pt}\\s+`, 'i');
+  const rtpmapRe = new RegExp(`^a=rtpmap:${pt}\\s+`, 'i');
+  const hasFmtp = lines.some((l) => fmtpRe.test(l.trim()));
+
+  const out: string[] = [];
+  let inAudio = false;
+  let emittedPtime = false;
+  const pushPtime = () => {
+    if (inAudio && !emittedPtime) {
+      out.push(`a=ptime:${cfg.ptimeMs}`);
+      if (cfg.ptimeMs === 10) out.push('a=maxptime:10');
+      emittedPtime = true;
+    }
+  };
+
+  for (const raw of lines) {
+    const l = raw.trim();
+    if (l.startsWith('m=')) {
+      inAudio = l.startsWith('m=audio ');
+    }
+    if (inAudio && (l.startsWith('a=ptime:') || l.startsWith('a=maxptime:'))) {
+      continue;
+    }
+    if (hasFmtp && fmtpRe.test(l)) {
+      out.push(`a=fmtp:${pt} ${params}`);
+      pushPtime();
+    } else {
+      out.push(l);
+      if (!hasFmtp && rtpmapRe.test(l)) {
+        out.push(`a=fmtp:${pt} ${params}`);
+        pushPtime();
+      }
+    }
   }
-  const rtpmapRe = new RegExp(`a=rtpmap:${pt}\\s+opus\\/48000\\/2`, 'i');
-  return sdp.replace(rtpmapRe, `a=rtpmap:${pt} opus/48000/2\r\na=fmtp:${pt} ${params}`);
+  return out.join('\r\n') + (hasTrailingEmpty ? '\r\n' : '');
 }
 
 export interface WebRtcCallbacks {
@@ -146,6 +179,7 @@ export interface WebRtcCallbacks {
   onRemoteTelemetry: (snap: ReceiverTelemetrySnapshot) => void;
   onReturnAudioActive: (active: boolean) => void;
   onLatencyProbeResult: (rttMs: number) => void;
+  onUnexpectedClose?: () => void;
 }
 
 export class WebRtcMicClient {
@@ -162,16 +196,22 @@ export class WebRtcMicClient {
   private preset: AudioPreset = 'studioVoice';
   private isTestMode = false;
   private iceRestarting = false;
+  private iceRestartTimer = 0;
+  private awaitingAnswer = false;
+  private muted = false;
+  private sessionGeneration = 0;
+  private signalingChain: Promise<void> = Promise.resolve();
   private callbacks: WebRtcCallbacks;
 
   constructor(callbacks: WebRtcCallbacks) {
     this.callbacks = callbacks;
   }
 
-  async listInputDevices(): Promise<AudioInputDevice[]> {
+  async listInputDevices(requestPermission = false): Promise<AudioInputDevice[]> {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
     let devices = await navigator.mediaDevices.enumerateDevices();
     const hasLabels = devices.some((d) => d.kind === 'audioinput' && d.label);
-    if (!hasLabels) {
+    if (!hasLabels && requestPermission && navigator.mediaDevices.getUserMedia) {
       const tmp = await navigator.mediaDevices.getUserMedia({ audio: true });
       tmp.getTracks().forEach((t) => t.stop());
       devices = await navigator.mediaDevices.enumerateDevices();
@@ -180,7 +220,7 @@ export class WebRtcMicClient {
       .filter((d) => d.kind === 'audioinput')
       .map((d) => ({
         deviceId: d.deviceId,
-        label: d.label || `Microphone (${d.deviceId.slice(0, 6)})`,
+        label: d.label || `Microphone (${d.deviceId.slice(0, 6) || 'default'})`,
         isBluetoothSuspect: isBluetoothMicLabel(d.label || ''),
       }));
   }
@@ -191,20 +231,31 @@ export class WebRtcMicClient {
     preset: AudioPreset,
     isTestMode: boolean,
   ): Promise<void> {
+    this.stop();
+    const gen = ++this.sessionGeneration;
     this.preset = preset;
     this.isTestMode = isTestMode;
     this.callbacks.onSignalingState('connecting');
 
     // 1. Capture microphone with preset constraints
-    this.localStream = await navigator.mediaDevices.getUserMedia(
+    const stream = await navigator.mediaDevices.getUserMedia(
       this.buildConstraints(deviceId, preset),
     );
-    this.startLocalVuMeter(this.localStream);
+    if (gen !== this.sessionGeneration) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    this.localStream = stream;
+    for (const t of stream.getAudioTracks()) {
+      t.enabled = !this.muted;
+    }
+    this.startLocalVuMeter(stream);
 
     // 2. Fetch ICE servers (includes STUN + optional ephemeral Cloudflare TURN)
     const iceResp = await fetch('/api/ice-servers', {
       headers: { 'x-airmic-passcode': passcode },
     });
+    if (gen !== this.sessionGeneration) return;
     if (!iceResp.ok) {
       this.stop();
       throw new Error(
@@ -216,6 +267,7 @@ export class WebRtcMicClient {
       );
     }
     const iceBody = (await iceResp.json()) as { iceServers: IceServerEntry[] };
+    if (gen !== this.sessionGeneration) return;
 
     // 3. Connect WebSocket & authenticate via first frame
     const wsUrl = deriveWebSocketUrl();
@@ -224,46 +276,66 @@ export class WebRtcMicClient {
       this.ws = ws;
       let settled = false;
 
+      const failStart = (err: Error) => {
+        if (!settled) {
+          settled = true;
+          this.stop();
+          reject(err);
+        }
+      };
+
       ws.onopen = () => {
+        if (gen !== this.sessionGeneration) return;
         ws.send(JSON.stringify({ type: 'auth', passcode }));
       };
 
       ws.onerror = () => {
-        if (!settled) {
-          settled = true;
-          reject(new Error('WebSocket signaling connection failed.'));
-        }
+        failStart(new Error('WebSocket signaling connection failed.'));
       };
 
       ws.onclose = () => {
-        this.callbacks.onSignalingState('disconnected');
+        if (gen !== this.sessionGeneration) return;
         if (!settled) {
-          settled = true;
-          reject(new Error('Signaling connection closed.'));
+          failStart(new Error('Signaling connection closed.'));
+        } else {
+          this.stop();
+          this.callbacks.onUnexpectedClose?.();
         }
       };
 
-      ws.onmessage = async (ev) => {
-        try {
-          const msg = JSON.parse(ev.data as string);
-          if (msg.type === 'authOk') {
-            settled = true;
-            this.callbacks.onSignalingState('connected');
-            await this.initPeerConnection(iceBody.iceServers);
-            resolve();
-          } else if (msg.type === 'authError') {
-            settled = true;
-            reject(new Error(msg.reason || 'Authentication failed.'));
-            this.stop();
-          } else if (msg.type === 'replaced') {
-            this.callbacks.onError('Replaced by another connected device.');
-            this.stop();
-          } else {
-            await this.handleSignalingMessage(msg);
+      ws.onmessage = (ev) => {
+        if (gen !== this.sessionGeneration) return;
+        this.signalingChain = this.signalingChain.then(async () => {
+          if (gen !== this.sessionGeneration) return;
+          try {
+            const msg = JSON.parse(ev.data as string);
+            if (msg.type === 'authOk') {
+              this.callbacks.onSignalingState('connected');
+              await this.initPeerConnection(iceBody.iceServers, gen);
+              if (gen !== this.sessionGeneration) {
+                failStart(new Error('Session aborted.'));
+                return;
+              }
+              settled = true;
+              resolve();
+            } else if (msg.type === 'authError') {
+              failStart(new Error(msg.reason || 'Authentication failed.'));
+            } else if (msg.type === 'replaced') {
+              this.callbacks.onError('Replaced by another connected device.');
+              this.stop();
+              this.callbacks.onUnexpectedClose?.();
+            } else {
+              await this.handleSignalingMessage(msg, gen);
+            }
+          } catch (err) {
+            const e = err instanceof Error ? err : new Error(String(err));
+            if (!settled) {
+              failStart(e);
+            } else {
+              this.callbacks.onError(e.message);
+            }
           }
-        } catch (err) {
-          this.callbacks.onError(err instanceof Error ? err.message : String(err));
-        }
+        });
       };
     });
   }
@@ -272,7 +344,7 @@ export class WebRtcMicClient {
     const cfg = PRESET_CONFIGS[preset];
     return {
       audio: {
-        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+        ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
         echoCancellation: cfg.echoCancellation,
         noiseSuppression: cfg.noiseSuppression,
         autoGainControl: cfg.autoGainControl,
@@ -283,7 +355,8 @@ export class WebRtcMicClient {
     };
   }
 
-  private async initPeerConnection(iceServers: IceServerEntry[]): Promise<void> {
+  private async initPeerConnection(iceServers: IceServerEntry[], gen: number): Promise<void> {
+    if (gen !== this.sessionGeneration) return;
     const pc = new RTCPeerConnection({ iceServers: iceServers as RTCIceServer[] });
     this.pc = pc;
 
@@ -297,6 +370,7 @@ export class WebRtcMicClient {
     this.wireDataChannel(dc);
 
     pc.onicecandidate = (ev) => {
+      if (gen !== this.sessionGeneration) return;
       if (ev.candidate && this.ws && this.ws.readyState === WebSocket.OPEN) {
         this.ws.send(
           JSON.stringify({
@@ -312,14 +386,18 @@ export class WebRtcMicClient {
     };
 
     pc.onconnectionstatechange = () => {
+      if (gen !== this.sessionGeneration) return;
       const st = pc.connectionState;
       this.callbacks.onWebRtcState(st);
       if ((st === 'disconnected' || st === 'failed') && !this.iceRestarting) {
-        void this.triggerIceRestart();
+        void this.triggerIceRestart().catch((err) => {
+          this.callbacks.onError(err instanceof Error ? err.message : String(err));
+        });
       }
     };
 
     pc.ontrack = (ev) => {
+      if (gen !== this.sessionGeneration) return;
       this.callbacks.onReturnAudioActive(true);
       const receiver = ev.receiver as RTCRtpReceiver & {
         playoutDelayHint?: number;
@@ -343,15 +421,20 @@ export class WebRtcMicClient {
       void this.returnAudioEl.play().catch(() => {});
     };
 
-    await this.sendOffer(false);
+    await this.sendOffer(false, gen);
   }
 
-  private async sendOffer(iceRestart: boolean): Promise<void> {
-    if (!this.pc || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    const offer = await this.pc.createOffer({ iceRestart });
+  private async sendOffer(iceRestart: boolean, gen = this.sessionGeneration): Promise<void> {
+    const pc = this.pc;
+    const ws = this.ws;
+    if (!pc || !ws || ws.readyState !== WebSocket.OPEN || gen !== this.sessionGeneration) return;
+    this.awaitingAnswer = true;
+    const offer = await pc.createOffer({ iceRestart });
+    if (gen !== this.sessionGeneration || this.pc !== pc) return;
     offer.sdp = rewriteSdpOpusFmtp(offer.sdp ?? '', this.preset);
-    await this.pc.setLocalDescription(offer);
-    this.ws.send(
+    await pc.setLocalDescription(offer);
+    if (gen !== this.sessionGeneration || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
       JSON.stringify({
         type: 'offer',
         sdp: offer.sdp,
@@ -365,11 +448,15 @@ export class WebRtcMicClient {
   async triggerIceRestart(): Promise<void> {
     if (!this.pc || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.iceRestarting = true;
+    window.clearTimeout(this.iceRestartTimer);
     try {
       await this.sendOffer(true);
     } finally {
-      window.setTimeout(() => {
-        this.iceRestarting = false;
+      const gen = this.sessionGeneration;
+      this.iceRestartTimer = window.setTimeout(() => {
+        if (gen === this.sessionGeneration) {
+          this.iceRestarting = false;
+        }
       }, 3000);
     }
   }
@@ -377,6 +464,10 @@ export class WebRtcMicClient {
   private wireDataChannel(dc: RTCDataChannel): void {
     this.dc = dc;
     dc.onopen = () => {
+      if (this.dc !== dc) return;
+      // Sync initial mute / PTT state once DataChannel becomes ready
+      dc.send(JSON.stringify({ type: 'setMute', muted: this.muted }));
+      window.clearInterval(this.pingTimer);
       this.pingTimer = window.setInterval(() => {
         if (dc.readyState === 'open') {
           this.pingSeq += 1;
@@ -408,23 +499,39 @@ export class WebRtcMicClient {
     };
   }
 
-  private async handleSignalingMessage(msg: {
-    type: string;
-    sdp?: string;
-    candidate?: RTCIceCandidateInit;
-    message?: string;
-  }): Promise<void> {
-    if (!this.pc) return;
+  private async handleSignalingMessage(
+    msg: {
+      type: string;
+      sdp?: string;
+      candidate?: RTCIceCandidateInit;
+      message?: string;
+    },
+    gen: number,
+  ): Promise<void> {
+    const pc = this.pc;
+    if (!pc || gen !== this.sessionGeneration) return;
     if (msg.type === 'answer' && msg.sdp) {
-      await this.pc.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: msg.sdp }));
+      await pc.setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: msg.sdp }));
+      if (gen !== this.sessionGeneration || this.pc !== pc) return;
+      this.awaitingAnswer = false;
       await this.applySenderBitrate();
-      while (this.remoteQueue.length > 0) {
+      while (this.remoteQueue.length > 0 && gen === this.sessionGeneration && this.pc === pc) {
         const c = this.remoteQueue.shift();
-        if (c) await this.pc.addIceCandidate(new RTCIceCandidate(c));
+        if (c) {
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(c));
+          } catch {
+            // Ignore stale candidate across ICE generations
+          }
+        }
       }
     } else if (msg.type === 'candidate' && msg.candidate) {
-      if (this.pc.remoteDescription?.type) {
-        await this.pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+      if (pc.remoteDescription?.type && !this.awaitingAnswer) {
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+        } catch {
+          // Ignore invalid/stale ICE candidate
+        }
       } else {
         this.remoteQueue.push(msg.candidate);
       }
@@ -450,6 +557,7 @@ export class WebRtcMicClient {
   }
 
   setMuted(muted: boolean): void {
+    this.muted = muted;
     if (this.localStream) {
       for (const t of this.localStream.getAudioTracks()) {
         t.enabled = !muted;
@@ -462,26 +570,39 @@ export class WebRtcMicClient {
 
   async changeInputDevice(deviceId: string): Promise<void> {
     if (!this.localStream) return;
-    this.localStream.getTracks().forEach((t) => t.stop());
-    this.localStream = await navigator.mediaDevices.getUserMedia(
+    const gen = this.sessionGeneration;
+    const prevStream = this.localStream;
+    const nextStream = await navigator.mediaDevices.getUserMedia(
       this.buildConstraints(deviceId, this.preset),
     );
-    this.startLocalVuMeter(this.localStream);
-    const track = this.localStream.getAudioTracks()[0];
+    if (gen !== this.sessionGeneration) {
+      nextStream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    const track = nextStream.getAudioTracks()[0];
+    if (track) {
+      track.enabled = !this.muted;
+    }
     if (this.pc && track) {
       const sender = this.pc.getSenders().find((s) => s.track?.kind === 'audio');
       if (sender) await sender.replaceTrack(track);
     }
+    this.localStream = nextStream;
+    this.startLocalVuMeter(nextStream);
+    prevStream.getTracks().forEach((t) => t.stop());
   }
 
   private startLocalVuMeter(stream: MediaStream): void {
     cancelAnimationFrame(this.meterRaf);
     if (this.meterCtx) {
-      void this.meterCtx.close();
+      void this.meterCtx.close().catch(() => {});
       this.meterCtx = null;
     }
     try {
       const ctx = new AudioContext();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
       this.meterCtx = ctx;
       const src = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
@@ -502,7 +623,11 @@ export class WebRtcMicClient {
   }
 
   stop(): void {
+    this.sessionGeneration += 1;
     window.clearInterval(this.pingTimer);
+    window.clearTimeout(this.iceRestartTimer);
+    this.iceRestarting = false;
+    this.awaitingAnswer = false;
     cancelAnimationFrame(this.meterRaf);
     if (this.meterCtx) {
       void this.meterCtx.close().catch(() => {});
@@ -510,6 +635,9 @@ export class WebRtcMicClient {
     }
     this.remoteQueue = [];
     if (this.dc) {
+      this.dc.onopen = null;
+      this.dc.onclose = null;
+      this.dc.onmessage = null;
       try {
         this.dc.close();
       } catch {
@@ -518,6 +646,10 @@ export class WebRtcMicClient {
       this.dc = null;
     }
     if (this.ws) {
+      this.ws.onopen = null;
+      this.ws.onerror = null;
+      this.ws.onclose = null;
+      this.ws.onmessage = null;
       try {
         this.ws.close();
       } catch {
@@ -526,6 +658,9 @@ export class WebRtcMicClient {
       this.ws = null;
     }
     if (this.pc) {
+      this.pc.onicecandidate = null;
+      this.pc.onconnectionstatechange = null;
+      this.pc.ontrack = null;
       try {
         this.pc.close();
       } catch {

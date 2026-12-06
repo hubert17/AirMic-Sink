@@ -24,11 +24,17 @@ export interface VirtualAudioDevice {
   outputChannels: number;
   sampleRate: number;
   priority: number;
+  isDefaultOutput?: boolean;
 }
 
 export interface DriverSetupStatus {
+  platform: 'macos' | 'windows' | string;
   hasVirtualDriver: boolean;
   homebrewAvailable: boolean;
+  autoInstallAvailable: boolean;
+  recommendedDriverName: string;
+  installButtonLabel: string;
+  downloadButtonLabel: string;
   detectedNames: string[];
 }
 

@@ -19,6 +19,7 @@
         "minWidth": 780,
         "minHeight": 580,
         "backgroundColor": "#09090b",
+        "theme": "Dark",
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "resizable": true,
@@ -26,7 +27,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost ws://127.0.0.1:* http://127.0.0.1:*"
     }
   },
   "bundle": {
@@ -41,6 +42,14 @@
     ],
     "macOS": {
       "minimumSystemVersion": "12.0"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
     }
   }
 }

@@ -1,25 +1,31 @@
 use crate::macos::coreaudio::enumerate_virtual_devices;
+use crate::{DriverSetupStatus, VirtualAudioDevice};
 use anyhow::{Result, bail};
-use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Command;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DriverSetupStatus {
-    pub has_virtual_driver: bool,
-    pub homebrew_available: bool,
-    pub detected_names: Vec<String>,
+pub fn check_driver_setup_status_from_devices(devices: &[VirtualAudioDevice]) -> DriverSetupStatus {
+    let detected_names = devices
+        .iter()
+        .filter(|d| d.has_output())
+        .map(|d| d.name.clone())
+        .collect::<Vec<_>>();
+    let homebrew_available = find_brew_path().is_some();
+    DriverSetupStatus {
+        platform: "macos".to_string(),
+        has_virtual_driver: !detected_names.is_empty(),
+        homebrew_available,
+        auto_install_available: homebrew_available,
+        recommended_driver_name: "BlackHole 2ch".to_string(),
+        install_button_label: "1-Click Install BlackHole 2ch".to_string(),
+        download_button_label: "Download .pkg".to_string(),
+        detected_names,
+    }
 }
 
 pub fn check_driver_setup_status() -> DriverSetupStatus {
     let devs = enumerate_virtual_devices();
-    let detected_names = devs.into_iter().map(|d| d.name).collect::<Vec<_>>();
-    DriverSetupStatus {
-        has_virtual_driver: !detected_names.is_empty(),
-        homebrew_available: find_brew_path().is_some(),
-        detected_names,
-    }
+    check_driver_setup_status_from_devices(&devs)
 }
 
 pub fn find_brew_path() -> Option<&'static str> {

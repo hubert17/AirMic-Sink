@@ -204,6 +204,7 @@ pub fn enumerate_virtual_devices() -> Vec<VirtualAudioDevice> {
             output_channels,
             sample_rate,
             priority,
+            is_default_output: false,
         });
     }
 
@@ -560,6 +561,7 @@ impl CoreAudioVirtualSink {
             self.callback_ctx_ptr = null_mut();
         }
         self.producer = None;
+        self.ring_capacity_samples = 0;
         self.device_id = None;
     }
 }
@@ -643,6 +645,7 @@ impl AudioSink for CoreAudioVirtualSink {
         self.proc_id = proc_id;
         self.callback_ctx_ptr = ctx_ptr;
         self.producer = Some(producer);
+        self.ring_capacity_samples = ring_frames * 2;
 
         tracing::debug!(
             "Initialized CoreAudio Virtual Sink '{}' (id={}, rate={} Hz)",
@@ -679,7 +682,7 @@ impl AudioSink for CoreAudioVirtualSink {
                 }
             }
             self.is_running = false;
-            self.controls.store_incoming_vu(0.0);
+            self.controls.clear_incoming_vu();
             self.controls.store_buffer_fill_ms(0.0);
         }
     }
@@ -1015,7 +1018,7 @@ impl AudioSource for CoreAudioVirtualSource {
                 }
             }
             self.is_running = false;
-            self.controls.store_outgoing_vu(0.0);
+            self.controls.clear_outgoing_vu();
         }
     }
 
@@ -1087,6 +1090,7 @@ fn query_all_audio_device_ids() -> Vec<AudioObjectID> {
     if status != 0 {
         return Vec::new();
     }
+    ids.truncate((byte_size as usize) / size_of::<AudioObjectID>());
     ids
 }
 
@@ -1180,7 +1184,8 @@ fn query_stream_channel_count(obj_id: AudioObjectID, scope: AudioObjectPropertyS
     if status != 0 || size < size_of::<AudioBufferList>() as UInt32 {
         return 0;
     }
-    let mut raw = vec![0_u8; size as usize];
+    let words = (size as usize).div_ceil(size_of::<u64>());
+    let mut raw = vec![0_u64; words];
     let status = unsafe {
         AudioObjectGetPropertyData(
             obj_id,
@@ -1191,11 +1196,13 @@ fn query_stream_channel_count(obj_id: AudioObjectID, scope: AudioObjectPropertyS
             raw.as_mut_ptr() as *mut c_void,
         )
     };
-    if status != 0 {
+    if status != 0 || (size as usize) < size_of::<AudioBufferList>() {
         return 0;
     }
     let abl = unsafe { &*(raw.as_ptr() as *const AudioBufferList) };
-    let n = abl.mNumberBuffers as usize;
+    let buf_offset = std::mem::offset_of!(AudioBufferList, mBuffers);
+    let max_buffers = (size as usize).saturating_sub(buf_offset) / size_of::<AudioBuffer>();
+    let n = (abl.mNumberBuffers as usize).min(max_buffers);
     let buffers = unsafe { slice::from_raw_parts(abl.mBuffers.as_ptr(), n) };
     buffers.iter().map(|b| b.mNumberChannels).sum()
 }
@@ -1289,7 +1296,8 @@ fn configure_ioproc_stream_usage(
         {
             continue;
         }
-        let mut raw = vec![0_u8; size as usize];
+        let words = (size as usize).div_ceil(size_of::<u64>());
+        let mut raw = vec![0_u64; words];
         let usage = unsafe { &mut *(raw.as_mut_ptr() as *mut AudioHardwareIOProcStreamUsage) };
         usage.mIOProc = proc_ptr as *mut c_void;
         if unsafe {
@@ -1302,11 +1310,14 @@ fn configure_ioproc_stream_usage(
                 raw.as_mut_ptr() as *mut c_void,
             )
         } != 0
+            || (size as usize) < size_of::<AudioHardwareIOProcStreamUsage>()
         {
             continue;
         }
         let usage = unsafe { &mut *(raw.as_mut_ptr() as *mut AudioHardwareIOProcStreamUsage) };
-        let count = usage.mNumberStreams as usize;
+        let stream_offset = std::mem::offset_of!(AudioHardwareIOProcStreamUsage, mStreamIsOn);
+        let max_streams = (size as usize).saturating_sub(stream_offset) / size_of::<UInt32>();
+        let count = (usage.mNumberStreams as usize).min(max_streams);
         let streams = unsafe { slice::from_raw_parts_mut(usage.mStreamIsOn.as_mut_ptr(), count) };
         streams.fill(u32::from(enabled));
         let _ = unsafe {
@@ -1361,6 +1372,7 @@ mod tests {
             output_channels: 2,
             sample_rate: 48_000,
             priority: 100,
+            is_default_output: false,
         };
         let single = select_default_routing(std::slice::from_ref(&bh2));
         assert_eq!(single.output_sink_uid.as_deref(), Some("BlackHole2ch_UID"));

@@ -35,7 +35,7 @@ export default defineConfig({
     },
   },
   build: {
-    target: 'esnext',
+    target: ['es2022', 'safari15'],
     outDir: 'dist',
     emptyOutDir: true,
   },

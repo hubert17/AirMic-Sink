@@ -3,6 +3,7 @@ import { Power, QrCode, Radio } from '@lucide/vue';
 import { useDesktopStore } from '@/stores/desktopStore';
 
 const store = useDesktopStore();
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.0.0';
 </script>
 
 <template>
@@ -21,11 +22,15 @@ const store = useDesktopStore();
           <span
             class="rounded-md bg-zinc-800/90 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400"
           >
-            v2.0
+            v{{ appVersion }}
           </span>
         </div>
         <p class="text-xs text-zinc-400">
-          Apple Silicon CoreAudio Bridge · Embedded Tunnel Server
+          {{
+            store.isWindows
+              ? 'Windows WASAPI Exclusive Bridge · Embedded Tunnel Server'
+              : 'Apple Silicon CoreAudio Bridge · Embedded Tunnel Server'
+          }}
         </p>
       </div>
     </div>

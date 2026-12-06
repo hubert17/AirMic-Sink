@@ -8,38 +8,88 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 const WS_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
+const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024;
+const RECEIVER_QUEUE_CAPACITY: usize = 128;
+const CLIENT_OUT_CAPACITY: usize = 64;
+
+pub struct ActiveWsClient {
+    pub tx: mpsc::Sender<ServerToClientMessage>,
+    pub replaced: Arc<AtomicBool>,
+}
 
 /// Zero-hop in-process signaling bridge connecting `airmic-server` WebSocket hub
 /// directly to `airmic-rtc` inside the desktop app.
 pub struct InProcessSignalingBridge {
     /// Messages arriving from the authenticated mobile browser -> receiver engine.
-    pub to_receiver_tx: mpsc::UnboundedSender<ClientToServerMessage>,
+    pub to_receiver_tx: mpsc::Sender<ClientToServerMessage>,
     /// Receiver engine -> mobile browser sender slot (swapped when a new phone connects).
-    pub active_client_tx: parking_lot::Mutex<Option<mpsc::UnboundedSender<ServerToClientMessage>>>,
+    pub active_client: parking_lot::Mutex<Option<ActiveWsClient>>,
 }
 
 impl InProcessSignalingBridge {
-    pub fn new() -> (Self, mpsc::UnboundedReceiver<ClientToServerMessage>) {
-        let (tx, rx) = mpsc::unbounded_channel();
+    pub fn new() -> (Self, mpsc::Receiver<ClientToServerMessage>) {
+        let (tx, rx) = mpsc::channel(RECEIVER_QUEUE_CAPACITY);
         (
             Self {
                 to_receiver_tx: tx,
-                active_client_tx: parking_lot::Mutex::new(None),
+                active_client: parking_lot::Mutex::new(None),
             },
             rx,
         )
     }
 
     pub fn send_to_mobile(&self, msg: ServerToClientMessage) {
-        if let Some(tx) = self.active_client_tx.lock().as_ref() {
-            let _ = tx.send(msg);
+        if let Some(client) = self.active_client.lock().as_ref() {
+            let _ = client.tx.try_send(msg);
         }
     }
+
+    pub fn set_test_active_client(&self, tx: mpsc::Sender<ServerToClientMessage>) {
+        *self.active_client.lock() = Some(ActiveWsClient {
+            tx,
+            replaced: Arc::new(AtomicBool::new(false)),
+        });
+    }
+}
+
+fn is_allowed_ws_origin(headers: &HeaderMap, allowed_origin: Option<&(String, String, Option<u16>)>) -> bool {
+    let Some(origin_raw) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        // Native clients and non-browser WebSocket tests omit Origin
+        return true;
+    };
+    let Ok(origin_url) = url::Url::parse(origin_raw.trim()) else {
+        return false;
+    };
+    let Some(origin_host) = origin_url.host_str() else {
+        return false;
+    };
+    if matches!(origin_host, "localhost" | "127.0.0.1" | "::1" | "[::1]") {
+        return true;
+    }
+    if let Some(host_hdr) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+        let host_only = host_hdr
+            .trim()
+            .strip_prefix('[')
+            .and_then(|s| s.split(']').next())
+            .unwrap_or_else(|| host_hdr.trim().split(':').next().unwrap_or(""));
+        if !host_only.is_empty() && origin_host.eq_ignore_ascii_case(host_only) {
+            return true;
+        }
+    }
+    if let Some((scheme, host, port)) = allowed_origin
+        && origin_url.scheme().eq_ignore_ascii_case(scheme)
+        && origin_host.eq_ignore_ascii_case(host)
+        && (port.is_none() || origin_url.port_or_known_default() == *port)
+    {
+        return true;
+    }
+    false
 }
 
 pub async fn ws_handler(
@@ -48,13 +98,21 @@ pub async fn ws_handler(
     headers: HeaderMap,
     State(state): State<Arc<ServerState>>,
 ) -> Response {
+    if !is_allowed_ws_origin(&headers, state.allowed_origin.as_ref()) {
+        tracing::warn!("Rejected WebSocket upgrade with disallowed Origin from {peer}");
+        return (StatusCode::FORBIDDEN, "Disallowed WebSocket Origin").into_response();
+    }
+
     let client_ip = extract_client_ip(&headers, peer);
     if state.rate_limiter.is_blocked(client_ip) {
         tracing::warn!("Blocked rate-limited WebSocket upgrade from {client_ip}");
         return (StatusCode::TOO_MANY_REQUESTS, "Too many failed auth attempts").into_response();
     }
 
-    let mut resp = ws.on_upgrade(move |socket| handle_socket(socket, client_ip, state));
+    let mut resp = ws
+        .max_message_size(WS_MAX_MESSAGE_BYTES)
+        .max_frame_size(WS_MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| handle_socket(socket, client_ip, state));
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp.headers_mut().insert(
@@ -65,10 +123,19 @@ pub async fn ws_handler(
 }
 
 async fn handle_socket(
-    socket: WebSocket,
+    mut socket: WebSocket,
     client_ip: std::net::IpAddr,
     state: Arc<ServerState>,
 ) {
+    let auth_permit = match state.auth_semaphore.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            tracing::warn!("Too many concurrent unauthenticated WebSocket handshakes; closing {client_ip}");
+            let _ = socket.close().await;
+            return;
+        }
+    };
+
     let (mut ws_tx, mut ws_rx) = socket.split();
 
     // 1. Require first-frame Auth message within AUTH_TIMEOUT (keeps passcode out of URL logs)
@@ -97,6 +164,20 @@ async fn handle_socket(
         }
     };
 
+    // Re-check rate limiter inside handle_socket to prevent concurrent-upgrade TOCTOU bypass
+    if state.rate_limiter.is_blocked(client_ip) {
+        let err_msg = ServerToClientMessage::AuthError {
+            reason: "Too many failed auth attempts".to_string(),
+        };
+        let _ = ws_tx
+            .send(Message::Text(
+                serde_json::to_string(&err_msg).unwrap_or_default().into(),
+            ))
+            .await;
+        let _ = ws_tx.close().await;
+        return;
+    }
+
     let expected = state.passcode.read().clone();
     if !verify_passcode(&passcode, &expected) {
         state.rate_limiter.record_failure(client_ip);
@@ -112,20 +193,13 @@ async fn handle_socket(
         let _ = ws_tx.close().await;
         return;
     }
+    drop(auth_permit);
 
     state.rate_limiter.clear_ip(client_ip);
     let session_id = format!("sess-{:08x}", rand::random::<u32>());
     tracing::info!("Mobile client authenticated from {client_ip} (session={session_id})");
 
-    // 2. Replace any previously connected mobile client cleanly
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ServerToClientMessage>();
-    {
-        let mut active = state.bridge.active_client_tx.lock();
-        if let Some(prev_tx) = active.replace(out_tx.clone()) {
-            let _ = prev_tx.send(ServerToClientMessage::Replaced);
-        }
-    }
-
+    // 2. Confirm AuthOk BEFORE evicting any existing phone session
     let ok_msg = ServerToClientMessage::AuthOk {
         session_id: session_id.clone(),
         server_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -140,17 +214,34 @@ async fn handle_socket(
         return;
     }
 
+    // 3. Install this connection as active & notify any prior session cleanly
+    let (out_tx, mut out_rx) = mpsc::channel::<ServerToClientMessage>(CLIENT_OUT_CAPACITY);
+    let replaced_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = state.bridge.active_client.lock();
+        if let Some(prev) = active.replace(ActiveWsClient {
+            tx: out_tx.clone(),
+            replaced: replaced_flag.clone(),
+        }) {
+            prev.replaced.store(true, Ordering::Release);
+            let _ = prev.tx.try_send(ServerToClientMessage::Replaced);
+        }
+    }
+
+    let mut shutdown_rx = state.shutdown_rx.clone();
     let mut keepalive = tokio::time::interval_at(
         tokio::time::Instant::now() + WS_KEEPALIVE_INTERVAL,
         WS_KEEPALIVE_INTERVAL,
     );
     keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut awaiting_pong = false;
 
     loop {
         tokio::select! {
-            _ = keepalive.tick() => {
-                // Beats Cloudflare Tunnel's 100s idle WebSocket timeout
-                if ws_tx.send(Message::Ping(Vec::new().into())).await.is_err() {
+            biased;
+            res = shutdown_rx.changed() => {
+                if res.is_err() || *shutdown_rx.borrow() {
+                    let _ = ws_tx.close().await;
                     break;
                 }
             }
@@ -169,23 +260,46 @@ async fn handle_socket(
                     break;
                 }
             }
+            _ = keepalive.tick() => {
+                if awaiting_pong {
+                    tracing::debug!("WebSocket keepalive pong timeout ({client_ip}, session={session_id})");
+                    let _ = ws_tx.close().await;
+                    break;
+                }
+                // Beats Cloudflare Tunnel's 100s idle WebSocket timeout
+                awaiting_pong = true;
+                if ws_tx.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
             maybe_in = ws_rx.next() => {
                 match maybe_in {
                     Some(Ok(Message::Text(txt))) => {
+                        awaiting_pong = false;
+                        if replaced_flag.load(Ordering::Acquire) {
+                            continue;
+                        }
                         if let Ok(parsed) = serde_json::from_str::<ClientToServerMessage>(&txt) {
                             match parsed {
                                 ClientToServerMessage::Ping => {
-                                    let _ = out_tx.send(ServerToClientMessage::Pong);
+                                    let _ = out_tx.try_send(ServerToClientMessage::Pong);
                                 }
                                 ClientToServerMessage::Auth { .. } => {}
                                 other => {
-                                    let _ = state.bridge.to_receiver_tx.send(other);
+                                    if !replaced_flag.load(Ordering::Acquire) {
+                                        let _ = state.bridge.to_receiver_tx.try_send(other);
+                                    }
                                 }
                             }
                         }
                     }
+                    Some(Ok(Message::Pong(_))) => {
+                        awaiting_pong = false;
+                    }
                     Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(_)) => {}
+                    Some(Ok(_)) => {
+                        awaiting_pong = false;
+                    }
                     Some(Err(err)) => {
                         tracing::debug!("WS read error ({client_ip}): {err}");
                         break;
@@ -197,9 +311,9 @@ async fn handle_socket(
 
     // Clear slot only if we are still the active sender
     {
-        let mut active = state.bridge.active_client_tx.lock();
+        let mut active = state.bridge.active_client.lock();
         if let Some(current) = active.as_ref()
-            && current.same_channel(&out_tx)
+            && current.tx.same_channel(&out_tx)
         {
             *active = None;
         }

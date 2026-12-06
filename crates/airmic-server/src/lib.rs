@@ -4,7 +4,7 @@ pub mod static_assets;
 pub mod ws_hub;
 
 use crate::auth::{IpRateLimiter, extract_client_ip, verify_passcode};
-use crate::ice_endpoint::resolve_ice_servers;
+use crate::ice_endpoint::IceServerResolver;
 use crate::static_assets::serve_static_asset;
 use crate::ws_hub::{InProcessSignalingBridge, ws_handler};
 use airmic_protocol::TurnConfig;
@@ -19,12 +19,14 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinHandle;
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub port: u16,
     pub bind_all_interfaces: bool,
+    pub public_tunnel_url: String,
     pub passcode: String,
     pub turn: TurnConfig,
     pub turn_secret: String,
@@ -32,16 +34,33 @@ pub struct ServerConfig {
 
 pub struct ServerState {
     pub passcode: RwLock<String>,
-    pub turn: RwLock<TurnConfig>,
-    pub turn_secret: RwLock<String>,
+    pub ice_resolver: Arc<IceServerResolver>,
     pub rate_limiter: IpRateLimiter,
     pub bridge: Arc<InProcessSignalingBridge>,
+    pub allowed_origin: Option<(String, String, Option<u16>)>,
+    pub auth_semaphore: Arc<Semaphore>,
+    pub shutdown_rx: watch::Receiver<bool>,
 }
 
 pub struct EmbeddedServerHandle {
     pub local_addr: SocketAddr,
     state: Arc<ServerState>,
-    shutdown_tx: Option<oneshot::Sender<()>>,
+    shutdown_tx: watch::Sender<bool>,
+    task_handle: Option<JoinHandle<()>>,
+}
+
+fn parse_allowed_origin(tunnel_url: &str) -> Option<(String, String, Option<u16>)> {
+    let trimmed = tunnel_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    let host = parsed.host_str()?.to_string();
+    Some((
+        parsed.scheme().to_string(),
+        host,
+        parsed.port_or_known_default(),
+    ))
 }
 
 impl EmbeddedServerHandle {
@@ -77,12 +96,16 @@ impl EmbeddedServerHandle {
         let listener = TcpListener::bind(bind_addr).await?;
         let local_addr = listener.local_addr()?;
 
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let ice_resolver = Arc::new(IceServerResolver::new(cfg.turn, cfg.turn_secret));
         let state = Arc::new(ServerState {
             passcode: RwLock::new(cfg.passcode),
-            turn: RwLock::new(cfg.turn),
-            turn_secret: RwLock::new(cfg.turn_secret),
+            ice_resolver,
             rate_limiter: IpRateLimiter::default(),
             bridge,
+            allowed_origin: parse_allowed_origin(&cfg.public_tunnel_url),
+            auth_semaphore: Arc::new(Semaphore::new(32)),
+            shutdown_rx: shutdown_rx.clone(),
         });
 
         let app = Router::new()
@@ -92,16 +115,18 @@ impl EmbeddedServerHandle {
             .fallback(serve_static_asset)
             .with_state(state.clone());
 
-        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-
-        tokio::spawn(async move {
+        let task_handle = tokio::spawn(async move {
             tracing::info!("Embedded AirMic server listening on http://{local_addr}");
             let server = axum::serve(
                 listener,
                 app.into_make_service_with_connect_info::<SocketAddr>(),
             )
-            .with_graceful_shutdown(async {
-                let _ = shutdown_rx.await;
+            .with_graceful_shutdown(async move {
+                while !*shutdown_rx.borrow() {
+                    if shutdown_rx.changed().await.is_err() {
+                        break;
+                    }
+                }
             });
 
             if let Err(err) = server.await {
@@ -113,8 +138,13 @@ impl EmbeddedServerHandle {
         Ok(Self {
             local_addr,
             state,
-            shutdown_tx: Some(shutdown_tx),
+            shutdown_tx,
+            task_handle: Some(task_handle),
         })
+    }
+
+    pub fn ice_resolver(&self) -> Arc<IceServerResolver> {
+        self.state.ice_resolver.clone()
     }
 
     pub fn update_passcode(&self, passcode: String) {
@@ -122,13 +152,22 @@ impl EmbeddedServerHandle {
     }
 
     pub fn update_turn(&self, turn: TurnConfig, turn_secret: String) {
-        *self.state.turn.write() = turn;
-        *self.state.turn_secret.write() = turn_secret;
+        self.state.ice_resolver.update_turn(turn, turn_secret);
     }
 
     pub fn stop(&mut self) {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
+        let _ = self.shutdown_tx.send(true);
+    }
+
+    pub async fn shutdown(mut self) {
+        let _ = self.shutdown_tx.send(true);
+        if let Some(mut handle) = self.task_handle.take()
+            && tokio::time::timeout(Duration::from_secs(2), &mut handle)
+                .await
+                .is_err()
+        {
+            handle.abort();
+            let _ = handle.await;
         }
     }
 }
@@ -136,6 +175,9 @@ impl EmbeddedServerHandle {
 impl Drop for EmbeddedServerHandle {
     fn drop(&mut self) {
         self.stop();
+        if let Some(handle) = self.task_handle.take() {
+            handle.abort();
+        }
     }
 }
 
@@ -175,9 +217,7 @@ async fn ice_servers_handler(
     }
 
     state.rate_limiter.clear_ip(client_ip);
-    let turn = state.turn.read().clone();
-    let turn_secret = state.turn_secret.read().clone();
-    let ice_servers = resolve_ice_servers(&turn, &turn_secret).await;
+    let ice_servers = state.ice_resolver.resolve().await;
 
     let mut resp = (StatusCode::OK, Json(serde_json::json!({ "iceServers": ice_servers }))).into_response();
     resp.headers_mut()
@@ -206,6 +246,7 @@ mod tests {
             ServerConfig {
                 port: 0,
                 bind_all_interfaces: false,
+                public_tunnel_url: String::new(),
                 passcode: "ABCD-EFGH".to_string(),
                 turn: TurnConfig::default(),
                 turn_secret: String::new(),
@@ -297,6 +338,27 @@ mod tests {
             }
         };
         assert!(matches!(replaced_msg, ServerToClientMessage::Replaced));
+
+        // Static security headers & non-API SPA fallback rejection
+        let missing_api = client
+            .get(format!("{base_http}/api/nonexistent"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_api.status(), 404);
+
+        let bad_method = client
+            .post(format!("{base_http}/"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_method.status(), 405);
+
+        let bound_port = srv.local_addr.port();
+        srv.shutdown().await;
+        // Port must be immediately re-bindable after shutdown()
+        let rebound = TcpListener::bind(("127.0.0.1", bound_port)).await;
+        assert!(rebound.is_ok(), "Port stayed bound after shutdown()");
     }
 
     #[tokio::test]
@@ -309,6 +371,7 @@ mod tests {
             ServerConfig {
                 port,
                 bind_all_interfaces: false,
+                public_tunnel_url: String::new(),
                 passcode: "ABCD-EFGH".to_string(),
                 turn: TurnConfig::default(),
                 turn_secret: String::new(),

@@ -20,21 +20,28 @@ const MAX_OPUS_FRAME_SAMPLES: usize = 5760; // 120ms @ 48kHz
 /// When incoming audio RMS spikes above threshold while armed, measured acoustic RTT is recorded.
 #[derive(Default)]
 pub struct AcousticProbeState {
+    armed: AtomicBool,
     armed_at: Mutex<Option<Instant>>,
 }
 
 impl AcousticProbeState {
     pub fn arm(&self) {
         *self.armed_at.lock() = Some(Instant::now());
+        self.armed.store(true, Ordering::Release);
     }
 
     pub fn check_incoming(&self, samples: &[f32], controls: &AudioRuntimeControls) {
+        if !self.armed.load(Ordering::Acquire) {
+            return;
+        }
         let mut guard = self.armed_at.lock();
         let Some(t0) = *guard else {
+            self.armed.store(false, Ordering::Release);
             return;
         };
         if t0.elapsed() > Duration::from_secs(3) {
             *guard = None;
+            self.armed.store(false, Ordering::Release);
             return;
         }
         // Ignore the first 15ms to avoid any internal bleed
@@ -46,17 +53,20 @@ impl AcousticProbeState {
             let rtt_ms = t0.elapsed().as_secs_f32() * 1000.0;
             controls.store_measured_acoustic_rtt_ms(Some(rtt_ms));
             *guard = None;
+            self.armed.store(false, Ordering::Release);
             tracing::info!("Acoustic latency probe measured round-trip: {:.1} ms", rtt_ms);
         }
     }
 }
 
 /// Real-time worker thread driving:
-/// `RTP rtrb -> AdaptiveJitterBuffer -> OpusAudioDecoder (FEC/PLC) -> Rubato PI-ASRC -> VoiceDspChain -> AudioSink`
+/// `RTP rtrb -> AdaptiveJitterBuffer -> OpusAudioDecoder (FEC/PLC) -> VoiceDspChain -> Rubato PI-ASRC -> AudioSink`
 pub struct AudioPlayoutWorker {
     running: Arc<AtomicBool>,
     rtp_tx: Mutex<Producer<RtpAudioPacket>>,
     preset_slot: Arc<Mutex<Option<AudioPreset>>>,
+    pending_preset_change: Arc<AtomicBool>,
+    reset_requested: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     probe: Arc<AcousticProbeState>,
 }
@@ -77,19 +87,19 @@ impl AudioPlayoutWorker {
         let running_flag = running.clone();
         let preset_slot = Arc::new(Mutex::new(Some(initial_preset)));
         let preset_slot_worker = preset_slot.clone();
+        let pending_preset_change = Arc::new(AtomicBool::new(false));
+        let pending_preset_worker = pending_preset_change.clone();
+        let reset_requested = Arc::new(AtomicBool::new(false));
+        let reset_worker = reset_requested.clone();
         let probe_worker = probe.clone();
 
         let worker = thread::Builder::new()
             .name("airmic-audio-worker".to_string())
             .spawn(move || {
-                #[cfg(target_os = "macos")]
-                let _qos_guard = crate::macos::qos::AudioThreadQosGuard::enter(
-                    wg_addr.map(|addr| addr as *mut std::ffi::c_void),
-                );
-                #[cfg(not(target_os = "macos"))]
-                let _ = wg_addr;
+                let _qos_guard = crate::platform::enter_audio_thread_qos(wg_addr);
 
                 let spec = initial_preset.spec();
+                controls.set_active_frame_ms(spec.ptime_ms);
                 let mut current_preset = initial_preset;
                 let mut decoder = match OpusAudioDecoder::new(
                     TARGET_SAMPLE_RATE,
@@ -116,7 +126,7 @@ impl AudioPlayoutWorker {
                         return;
                     }
                 };
-                let mut dsp = VoiceDspChain::new(sink_rate);
+                let mut dsp = VoiceDspChain::new(TARGET_SAMPLE_RATE);
 
                 let mut decode_pcm = vec![0.0_f32; MAX_OPUS_FRAME_SAMPLES * 2];
                 let mut stereo_pcm = Vec::<f32>::with_capacity(MAX_OPUS_FRAME_SAMPLES * 2);
@@ -129,26 +139,30 @@ impl AudioPlayoutWorker {
                 let mut tick_period = Duration::from_millis(spec.ptime_ms as u64);
 
                 while running_flag.load(Ordering::Relaxed) {
-                    // Apply preset update if requested
-                    if let Some(new_preset) = preset_slot_worker.lock().take()
-                        && new_preset != current_preset
-                    {
-                        current_preset = new_preset;
-                        let ns = new_preset.spec();
-                        if let Ok(new_dec) = OpusAudioDecoder::new(
-                            TARGET_SAMPLE_RATE,
-                            ns.channels,
-                            ns.osce_complexity,
-                        ) {
-                            decoder = new_dec;
+                    // Apply preset update or session reset if requested (lock-free fast-path)
+                    if pending_preset_worker.swap(false, Ordering::AcqRel) {
+                        let force_reset = reset_worker.swap(false, Ordering::AcqRel);
+                        if let Some(new_preset) = preset_slot_worker.lock().take()
+                            && (force_reset || new_preset != current_preset)
+                        {
+                            current_preset = new_preset;
+                            let ns = new_preset.spec();
+                            if let Ok(new_dec) = OpusAudioDecoder::new(
+                                TARGET_SAMPLE_RATE,
+                                ns.channels,
+                                ns.osce_complexity,
+                            ) {
+                                decoder = new_dec;
+                            }
+                            jb.set_frame_ms(ns.ptime_ms);
+                            jb.set_ceiling_ms(ns.max_jitter_ceiling_ms);
+                            jb.reset();
+                            asrc.reset();
+                            dsp.reset();
+                            last_frame_samples_per_ch = (ns.ptime_ms as usize) * 48;
+                            tick_period = Duration::from_millis(ns.ptime_ms as u64);
+                            controls.set_active_frame_ms(ns.ptime_ms);
                         }
-                        jb.set_frame_ms(ns.ptime_ms);
-                        jb.set_ceiling_ms(ns.max_jitter_ceiling_ms);
-                        jb.reset();
-                        asrc.reset();
-                        dsp.reset();
-                        last_frame_samples_per_ch = (ns.ptime_ms as usize) * 48;
-                        tick_period = Duration::from_millis(ns.ptime_ms as u64);
                     }
 
                     // Drain all newly arrived RTP packets from lock-free rtrb
@@ -249,6 +263,15 @@ impl AudioPlayoutWorker {
                             stereo_pcm.extend_from_slice(pcm_slice);
                         }
 
+                        // Run Voice DSP (HPF, 48 kHz RNNoise, Compressor/Limiter, Gain/Mute) BEFORE ASRC
+                        // so RNNoise always sees exact 48 kHz 480/960-sample frames without rate shift.
+                        dsp.process_stereo(
+                            &mut stereo_pcm,
+                            controls.dsp_settings(),
+                            controls.output_gain(),
+                            controls.is_mute_incoming(),
+                        );
+
                         // PI Clock-drift compensation based on sink ring fill vs ~30ms target cushion
                         let target_sink_frames = (sink_rate as f64) * 0.030;
                         let fill_err = target_sink_frames - (sink.buffered_frames() as f64);
@@ -259,12 +282,6 @@ impl AudioPlayoutWorker {
                             .is_ok()
                             && !resampled_pcm.is_empty()
                         {
-                            dsp.process_stereo(
-                                &mut resampled_pcm,
-                                controls.dsp_settings(),
-                                controls.output_gain(),
-                                controls.is_mute_incoming(),
-                            );
                             let _ = sink.write_stereo_f32(&resampled_pcm);
                         }
                     }
@@ -286,6 +303,8 @@ impl AudioPlayoutWorker {
             running,
             rtp_tx: Mutex::new(rtp_tx),
             preset_slot,
+            pending_preset_change,
+            reset_requested,
             worker: Some(worker),
             probe,
         })
@@ -297,6 +316,13 @@ impl AudioPlayoutWorker {
 
     pub fn set_preset(&self, preset: AudioPreset) {
         *self.preset_slot.lock() = Some(preset);
+        self.pending_preset_change.store(true, Ordering::Release);
+    }
+
+    pub fn reset_session(&self, preset: AudioPreset) {
+        *self.preset_slot.lock() = Some(preset);
+        self.reset_requested.store(true, Ordering::Release);
+        self.pending_preset_change.store(true, Ordering::Release);
     }
 
     pub fn arm_latency_probe(&self) {

@@ -36,15 +36,21 @@ describe('Mobile WebRTC Client helpers', () => {
     expect(isBluetoothMicLabel('Shure MV7 USB')).toBe(false);
   });
 
-  it('rewrites Opus SDP fmtp accurately across presets', () => {
+  it('rewrites Opus SDP fmtp and media-level ptime accurately with CRLF preserved', () => {
     const sdp =
-      'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\n';
+      'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\na=ptime:20\r\n';
     const lan = rewriteSdpOpusFmtp(sdp, 'ultraLowLan');
-    expect(lan).toContain('minptime=10;ptime=10;useinbandfec=1;stereo=0');
+    expect(lan).toContain('minptime=10;useinbandfec=1;stereo=0');
+    expect(lan).not.toContain(';ptime=');
+    expect(lan).toContain('a=ptime:10\r\n');
+    expect(lan).toContain('a=maxptime:10\r\n');
+    expect(lan).not.toContain('a=ptime:20');
     expect(lan).toContain('maxaveragebitrate=48000');
+    expect(lan.split('\r\n').length).toBeGreaterThan(4);
 
     const music = rewriteSdpOpusFmtp(sdp, 'musicHiFi');
     expect(music).toContain('useinbandfec=0;stereo=1;sprop-stereo=1');
+    expect(music).toContain('a=ptime:20\r\n');
     expect(music).toContain('maxaveragebitrate=128000');
   });
 

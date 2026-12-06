@@ -29,3 +29,14 @@ objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString", "
 
 [target.'cfg(target_os = "windows")'.dependencies]
 wasapi = "0.28"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_System_Power",
+    "Win32_System_Threading",
+] }
+
+# libopus 1.5 DNN NEON guard checks __ARM_NEON, which MSVC cl.exe on Windows ARM64 does not define.
+[target.'cfg(all(target_os = "windows", target_arch = "aarch64"))'.dependencies]
+opusic-sys = { version = "0.7", features = ["bundled", "osce", "no-simd"] }

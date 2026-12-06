@@ -3,6 +3,7 @@ pub mod dsp;
 pub mod jitter_buffer;
 pub mod opus_codec;
 pub mod pipeline;
+pub mod platform;
 pub mod test_tone;
 
 #[cfg(target_os = "macos")]
@@ -30,6 +31,8 @@ pub struct VirtualAudioDevice {
     pub output_channels: u32,
     pub sample_rate: u32,
     pub priority: u8,
+    #[serde(default)]
+    pub is_default_output: bool,
 }
 
 impl VirtualAudioDevice {
@@ -47,6 +50,19 @@ impl VirtualAudioDevice {
 pub struct RoutingSelection {
     pub output_sink_uid: Option<String>,
     pub input_capture_uid: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverSetupStatus {
+    pub platform: String,
+    pub has_virtual_driver: bool,
+    pub homebrew_available: bool,
+    pub auto_install_available: bool,
+    pub recommended_driver_name: String,
+    pub install_button_label: String,
+    pub download_button_label: String,
+    pub detected_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +224,12 @@ impl AudioRuntimeControls {
     }
 
     #[inline]
+    pub fn clear_incoming_vu(&self) {
+        self.incoming_vu_bits
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
+    }
+
+    #[inline]
     pub fn store_outgoing_vu(&self, rms: f32) {
         let prev = self.outgoing_vu();
         let smoothed = if rms >= prev {
@@ -222,6 +244,12 @@ impl AudioRuntimeControls {
     #[inline]
     pub fn outgoing_vu(&self) -> f32 {
         f32::from_bits(self.outgoing_vu_bits.load(Ordering::Relaxed))
+    }
+
+    #[inline]
+    pub fn clear_outgoing_vu(&self) {
+        self.outgoing_vu_bits
+            .store(0.0_f32.to_bits(), Ordering::Relaxed);
     }
 
     #[inline]

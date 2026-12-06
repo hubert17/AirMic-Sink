@@ -9,7 +9,7 @@ const store = useMobileStore();
   <div
     v-if="store.oledOverlayVisible && store.webrtcState === 'connected'"
     class="fixed inset-0 z-50 flex cursor-pointer items-center justify-center bg-black/95 backdrop-blur-md"
-    @click="store.dismissOled()"
+    @click.stop.prevent="store.dismissOled()"
   >
     <div class="select-none text-center">
       <Mic class="mx-auto mb-3 h-12 w-12 text-emerald-400/40" />
