@@ -30,6 +30,7 @@ pub struct IceServerResolver {
     turn_state: RwLock<(TurnConfig, String)>,
     cache: Mutex<Option<CachedIce>>,
     http: reqwest::Client,
+    include_default_stun: bool,
 }
 
 impl IceServerResolver {
@@ -42,6 +43,16 @@ impl IceServerResolver {
             turn_state: RwLock::new((turn, turn_secret)),
             cache: Mutex::new(None),
             http,
+            include_default_stun: true,
+        }
+    }
+
+    pub fn new_offline_empty() -> Self {
+        Self {
+            turn_state: RwLock::new((TurnConfig::default(), String::new())),
+            cache: Mutex::new(None),
+            http: reqwest::Client::new(),
+            include_default_stun: false,
         }
     }
 
@@ -53,7 +64,11 @@ impl IceServerResolver {
     pub async fn resolve(&self) -> Vec<IceServerEntry> {
         let (turn, turn_secret) = self.turn_state.read().clone();
         if !turn.enabled {
-            return default_stun_servers();
+            return if self.include_default_stun {
+                default_stun_servers()
+            } else {
+                Vec::new()
+            };
         }
 
         if let Some(TurnProvider::CloudflareRealtime { .. }) = &turn.provider {

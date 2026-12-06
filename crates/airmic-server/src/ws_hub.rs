@@ -98,7 +98,8 @@ pub async fn ws_handler(
     headers: HeaderMap,
     State(state): State<Arc<ServerState>>,
 ) -> Response {
-    if !is_allowed_ws_origin(&headers, state.allowed_origin.as_ref()) {
+    let allowed_origin = state.allowed_origin.read().clone();
+    if !is_allowed_ws_origin(&headers, allowed_origin.as_ref()) {
         tracing::warn!("Rejected WebSocket upgrade with disallowed Origin from {peer}");
         return (StatusCode::FORBIDDEN, "Disallowed WebSocket Origin").into_response();
     }

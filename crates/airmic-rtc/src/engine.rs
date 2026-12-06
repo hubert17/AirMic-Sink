@@ -769,6 +769,11 @@ async fn create_peer_session(args: OfferArgs<'_>) -> Result<ActivePeer> {
         upstream_args,
     });
 
+    let udp_addrs = if cfg!(test) {
+        vec!["127.0.0.1:0".to_string()]
+    } else {
+        vec!["0.0.0.0:0".to_string()]
+    };
     let pc: Arc<dyn PeerConnection> = Arc::new(
         PeerConnectionBuilder::new()
             .with_configuration(rtc_config)
@@ -777,7 +782,7 @@ async fn create_peer_session(args: OfferArgs<'_>) -> Result<ActivePeer> {
             .with_interceptor_registry(registry)
             .with_handler(handler)
             .with_runtime(Arc::new(TokioRuntime))
-            .with_udp_addrs(vec!["0.0.0.0:0".to_string()])
+            .with_udp_addrs(udp_addrs)
             .build()
             .await?,
     );

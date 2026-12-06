@@ -13,7 +13,7 @@ mod tests {
     use airmic_audio::opus_codec::OpusAudioEncoder;
     use airmic_audio::{AudioRuntimeControls, AudioSink, TARGET_SAMPLE_RATE, compute_rms_f32};
     use airmic_protocol::{
-        AudioPreset, ClientToServerMessage, IceCandidatePayload, ServerToClientMessage, TurnConfig,
+        AudioPreset, ClientToServerMessage, IceCandidatePayload, ServerToClientMessage,
     };
     use airmic_server::ice_endpoint::IceServerResolver;
     use airmic_server::ws_hub::InProcessSignalingBridge;
@@ -130,7 +130,7 @@ mod tests {
                 output_sink_uid: None,
                 input_capture_uid: None,
                 logs_dir: std::env::temp_dir(),
-                ice_resolver: Arc::new(IceServerResolver::new(TurnConfig::default(), String::new())),
+                ice_resolver: Arc::new(IceServerResolver::new_offline_empty()),
                 sink_factory: Arc::new(move |_| {
                     Ok(Box::new(MockAudioSink {
                         controls: ctrl_ref.clone(),
@@ -174,7 +174,7 @@ mod tests {
                 .with_interceptor_registry(reg)
                 .with_handler(Arc::new(ClientHandler { cand_tx }))
                 .with_runtime(Arc::new(TokioRuntime))
-                .with_udp_addrs(vec!["0.0.0.0:0".to_string()])
+                .with_udp_addrs(vec!["127.0.0.1:0".to_string()])
                 .build()
                 .await
                 .unwrap(),
@@ -225,8 +225,9 @@ mod tests {
             }
         });
 
-        // Wait for Answer and apply remote candidates
+        // Wait for Answer and apply remote candidates (buffering any received before Answer)
         let mut got_answer = false;
+        let mut pending_candidates: Vec<RTCIceCandidateInit> = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if let Ok(Some(msg)) = tokio::time::timeout(Duration::from_millis(200), to_client_rx.recv()).await {
@@ -237,19 +238,20 @@ mod tests {
                             .set_remote_description(RTCSessionDescription::answer(sdp).unwrap())
                             .await
                             .unwrap();
+                        for c in pending_candidates.drain(..) {
+                            let _ = client_pc.add_ice_candidate(c).await;
+                        }
                         got_answer = true;
                         break;
                     }
                     ServerToClientMessage::Candidate { candidate } => {
-                        let _ = client_pc
-                            .add_ice_candidate(RTCIceCandidateInit {
-                                candidate: candidate.candidate,
-                                sdp_mid: candidate.sdp_mid,
-                                sdp_mline_index: candidate.sdp_m_line_index,
-                                username_fragment: None,
-                                ..Default::default()
-                            })
-                            .await;
+                        pending_candidates.push(RTCIceCandidateInit {
+                            candidate: candidate.candidate,
+                            sdp_mid: candidate.sdp_mid,
+                            sdp_mline_index: candidate.sdp_m_line_index,
+                            username_fragment: None,
+                            ..Default::default()
+                        });
                     }
                     ServerToClientMessage::Error { message } => {
                         panic!("Engine returned error: {message}");
@@ -315,7 +317,7 @@ mod tests {
         assert!(written > 10_000, "Expected >10000 decoded frames, got {written}");
         assert!(peak > 0.05, "Expected decoded 440Hz peak VU > 0.05, got {peak}");
 
-        engine.stop();
         let _ = client_pc.close().await;
+        engine.shutdown().await;
     }
 }

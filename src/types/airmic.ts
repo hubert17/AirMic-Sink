@@ -90,6 +90,7 @@ export interface TelemetryEventPayload {
   sessionStatus: string;
   serverRunning: boolean;
   muted: boolean;
+  hasUpstream?: boolean;
   telemetry: ReceiverTelemetrySnapshot;
 }
 

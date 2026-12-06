@@ -30,6 +30,7 @@ const EMPTY_TELEMETRY: ReceiverTelemetrySnapshot = {
 export const useDesktopStore = defineStore('desktop', () => {
   const state = ref<AppStateSnapshot | null>(null);
   const telemetry = ref<ReceiverTelemetrySnapshot>({ ...EMPTY_TELEMETRY });
+  const hasUpstream = ref(false);
   const logs = ref<UiLogEntry[]>([]);
   const errorMsg = ref<string | null>(null);
   const busyAction = ref(false);
@@ -73,6 +74,7 @@ export const useDesktopStore = defineStore('desktop', () => {
     await Promise.all([
       registerListener<TelemetryEventPayload>('airmic://telemetry', (payload) => {
         telemetry.value = payload.telemetry;
+        hasUpstream.value = Boolean(payload.hasUpstream);
         if (state.value) {
           state.value.sessionStatus = payload.sessionStatus;
           state.value.serverRunning = payload.serverRunning;
@@ -341,6 +343,7 @@ export const useDesktopStore = defineStore('desktop', () => {
   return {
     state,
     telemetry,
+    hasUpstream,
     logs,
     errorMsg,
     busyAction,

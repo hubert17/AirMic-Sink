@@ -153,7 +153,7 @@ To preserve deterministic real-time communication across unpredictable networks,
    * Click **440 Hz Sink Test** in `AirMic`, open Teams/Zoom → Audio Settings → select **`CABLE Output (VB-Audio Virtual Cable)`** as **Microphone**, and confirm a clean test tone before turning the test off.
    * *(Optional driverless 2-way return audio)* Under **Return Audio Capture** in AirMic, select **`Default System Output (WASAPI Loopback)`**—Windows captures speaker audio directly without needing a second virtual cable.
 5. **Pair Your Phone:**
-   Open **Pair / Tunnel**, scan the QR code on your phone, and tap **Start Audio Stream** (`Ctrl+Shift+M` toggles global mute).
+   Open **Pair / Tunnel**, scan the QR code on your phone, and tap **Start Audio Stream** (`Ctrl+Alt+M` toggles global mute).
 
 ---
 

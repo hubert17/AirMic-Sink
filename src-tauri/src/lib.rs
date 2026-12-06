@@ -57,6 +57,7 @@ pub struct TelemetryEventPayload {
     pub session_status: String,
     pub server_running: bool,
     pub muted: bool,
+    pub has_upstream: bool,
     pub telemetry: ReceiverTelemetrySnapshot,
 }
 
@@ -165,14 +166,19 @@ impl AppState {
 
     pub fn telemetry_payload(&self) -> TelemetryEventPayload {
         let server_running = self.is_server_running();
-        let (session_status, rtt_ms, ice_type) = match self.rtc_handle.lock().as_ref() {
+        let (session_status, rtt_ms, ice_type, has_upstream) = match self.rtc_handle.lock().as_ref() {
             Some(rtc) => {
                 let status = match rtc.state() {
                     SessionState::Stopped => "Stopped".to_string(),
                     SessionState::WaitingForClient => "Waiting for Phone".to_string(),
                     SessionState::Connected(p) => format!("Streaming · {}", p.label()),
                 };
-                (status, rtc.current_rtt_ms(), rtc.current_ice_type())
+                (
+                    status,
+                    rtc.current_rtt_ms(),
+                    rtc.current_ice_type(),
+                    rtc.has_upstream(),
+                )
             }
             None => (
                 if server_running {
@@ -182,6 +188,7 @@ impl AppState {
                 },
                 0.0,
                 "unknown".to_string(),
+                false,
             ),
         };
 
@@ -189,6 +196,7 @@ impl AppState {
             session_status,
             server_running,
             muted: self.controls.is_mute_incoming(),
+            has_upstream,
             telemetry: build_telemetry_snapshot(&self.controls, rtt_ms, ice_type),
         }
     }
@@ -305,6 +313,8 @@ async fn update_server_settings(
     if was_running && restart_needed {
         state.stop_server().await;
         state.start_server().await?;
+    } else if was_running && let Some(srv) = state.server_handle.lock().await.as_ref() {
+        srv.update_public_tunnel_url(&public_tunnel_url);
     }
     Ok(state.snapshot())
 }
@@ -466,7 +476,7 @@ async fn set_turn_settings(
         cfg.turn = turn.clone();
         save_config(&cfg);
     }
-    let _ = {
+    let effective_secret = {
         let mut sec = state.secrets.lock();
         if let Some(new_sec) = turn_secret {
             sec.turn_secret = new_sec.trim().to_string();
@@ -475,9 +485,8 @@ async fn set_turn_settings(
         sec.turn_secret.clone()
     };
 
-    if state.is_server_running() {
-        state.stop_server().await;
-        state.start_server().await?;
+    if let Some(srv) = state.server_handle.lock().await.as_ref() {
+        srv.update_turn(turn, effective_secret);
     }
     Ok(state.snapshot())
 }
@@ -538,11 +547,15 @@ fn start_window_drag(window: tauri::WebviewWindow) -> Result<(), String> {
     window.start_dragging().map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-fn toggle_maximize_height(
-    window: tauri::WebviewWindow,
-    state: tauri::State<'_, AppState>,
+fn toggle_maximize_height_for_window(
+    window: &tauri::WebviewWindow,
+    state: &AppState,
 ) -> Result<(), String> {
+    if window.is_maximized().unwrap_or(false) {
+        let _ = window.unmaximize();
+        return Ok(());
+    }
+
     let monitor = window
         .current_monitor()
         .map_err(|e| e.to_string())?
@@ -555,8 +568,8 @@ fn toggle_maximize_height(
     let frame_overhead = outer_size.height.saturating_sub(inner_size.height);
     let target_inner_h = work_area.size.height.saturating_sub(frame_overhead);
 
-    let already_tall = (outer_pos.y - work_area.position.y).abs() <= 4
-        && (outer_size.height as i64 - work_area.size.height as i64).abs() <= 8;
+    let already_tall = (outer_pos.y - work_area.position.y).abs() <= 12
+        && (outer_size.height as i64 - work_area.size.height as i64).abs() <= 16;
 
     if already_tall && let Some((prev_y, prev_inner_h)) = state.saved_vertical_bounds.lock().take()
     {
@@ -577,6 +590,71 @@ fn toggle_maximize_height(
     }
 
     Ok(())
+}
+
+#[tauri::command]
+fn toggle_maximize_height(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    toggle_maximize_height_for_window(&window, &state)
+}
+
+#[cfg(target_os = "windows")]
+mod win_titlebar {
+    use crate::{AppState, toggle_maximize_height_for_window};
+    use tauri::{AppHandle, Manager};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{HTCAPTION, WM_NCDESTROY, WM_NCLBUTTONDBLCLK};
+
+    const SUBCLASS_ID: usize = 0x414D_5442;
+
+    unsafe extern "system" fn subclass_proc(
+        hwnd: HWND,
+        umsg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        uidsubclass: usize,
+        dwrefdata: usize,
+    ) -> LRESULT {
+        if umsg == WM_NCLBUTTONDBLCLK && wparam.0 == HTCAPTION as usize && dwrefdata != 0 {
+            let app = unsafe { &*(dwrefdata as *const AppHandle) }.clone();
+            let app_for_task = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(win) = app_for_task.get_webview_window("main") {
+                    let state = app_for_task.state::<AppState>();
+                    let _ = toggle_maximize_height_for_window(&win, &state);
+                }
+            });
+            return LRESULT(0);
+        }
+
+        if umsg == WM_NCDESTROY {
+            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), uidsubclass) };
+            if dwrefdata != 0 {
+                unsafe {
+                    let _ = Box::from_raw(dwrefdata as *mut AppHandle);
+                }
+            }
+        }
+
+        unsafe { DefSubclassProc(hwnd, umsg, wparam, lparam) }
+    }
+
+    pub fn install(window: &tauri::WebviewWindow, app: AppHandle) {
+        let Ok(raw_hwnd) = window.hwnd() else {
+            return;
+        };
+        let hwnd = HWND(raw_hwnd.0.cast());
+        let ptr = Box::into_raw(Box::new(app));
+        let ok = unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, ptr as usize) };
+        if !ok.as_bool() {
+            unsafe {
+                let _ = Box::from_raw(ptr);
+            }
+        }
+    }
 }
 
 pub(crate) fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
@@ -624,7 +702,22 @@ pub(crate) fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
         let byte_len = wide.len() * std::mem::size_of::<u16>();
 
         unsafe {
-            OpenClipboard(None).map_err(|e| format!("OpenClipboard failed: {e}"))?;
+            let mut open_err = None;
+            for _ in 0..5 {
+                match OpenClipboard(None) {
+                    Ok(()) => {
+                        open_err = None;
+                        break;
+                    }
+                    Err(e) => {
+                        open_err = Some(e);
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                }
+            }
+            if let Some(err) = open_err {
+                return Err(format!("OpenClipboard failed: {err}"));
+            }
             let _guard = ClipboardGuard;
             EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
             let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len)
@@ -672,11 +765,25 @@ pub fn run() {
     let _single_instance_mutex = {
         use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
         use windows::Win32::System::Threading::CreateMutexW;
-        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        };
+        use windows::core::{PCWSTR, w};
         match unsafe { CreateMutexW(None, false, w!("Local\\AirMicSinkSingleInstance")) } {
             Ok(handle) => {
                 if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-                    tracing::warn!("Another AirMic-Sink instance is already running; exiting.");
+                    tracing::warn!(
+                        "Another AirMic-Sink instance is already running; focusing existing window."
+                    );
+                    if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR::null(), w!("AirMic")) }
+                        && !hwnd.is_invalid()
+                    {
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_SHOW);
+                            let _ = ShowWindow(hwnd, SW_RESTORE);
+                            let _ = SetForegroundWindow(hwnd);
+                        }
+                    }
                     return;
                 }
                 Some(handle)
@@ -741,6 +848,11 @@ pub fn run() {
         .setup(move |app| {
             tray::setup_tray(app.handle())?;
 
+            #[cfg(target_os = "windows")]
+            if let Some(win) = app.get_webview_window("main") {
+                win_titlebar::install(&win, app.handle().clone());
+            }
+
             if let Err(err) = app.global_shortcut().register(shortcut_str.as_str()) {
                 tracing::warn!("Could not register global mute shortcut '{shortcut_str}': {err}");
             }
@@ -769,18 +881,35 @@ pub fn run() {
                         && let Ok(updated) = tokio::task::spawn_blocking(enumerate_virtual_devices).await
                     {
                         let st = handle.state::<AppState>();
-                        {
+                        let (routing_changed, has_sink) = {
                             let mut cfg = st.config.lock();
+                            let prev_out = cfg.output_sink_uid.clone();
+                            let prev_in = cfg.input_capture_uid.clone();
                             let routing = sanitize_routing_selection(
                                 &updated,
-                                cfg.output_sink_uid.as_deref(),
-                                cfg.input_capture_uid.as_deref(),
+                                prev_out.as_deref(),
+                                prev_in.as_deref(),
                             );
+                            let changed = routing.output_sink_uid != prev_out
+                                || routing.input_capture_uid != prev_in;
                             cfg.output_sink_uid = routing.output_sink_uid;
                             cfg.input_capture_uid = routing.input_capture_uid;
                             save_config(&cfg);
-                        }
+                            (changed, cfg.output_sink_uid.is_some())
+                        };
                         *st.virtual_devices.lock() = updated;
+                        if routing_changed && st.is_server_running() {
+                            st.stop_server().await;
+                            if has_sink {
+                                if let Err(err) = st.start_server().await {
+                                    tracing::warn!("Failed restarting server after device change: {err}");
+                                }
+                            } else {
+                                *st.last_server_error.lock() =
+                                    Some(missing_virtual_sink_message().to_string());
+                            }
+                            let _ = handle.emit("airmic://state-dirty", ());
+                        }
                         let _ = handle.emit("airmic://devices-changed", ());
                     }
                     let st = handle.state::<AppState>();
@@ -825,6 +954,18 @@ pub fn run() {
             start_window_drag,
             toggle_maximize_height,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running AirMic Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building AirMic Tauri application")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = event
+            {
+                tray::show_main_window(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }

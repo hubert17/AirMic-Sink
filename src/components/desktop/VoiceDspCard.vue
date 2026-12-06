@@ -31,11 +31,11 @@ function toggleDsp(key: keyof DspSettings) {
         type="button"
         :disabled="
           !store.state?.sessionStatus.startsWith('Streaming') ||
-          !store.state?.config.inputCaptureUid
+          (!store.hasUpstream && !store.state?.config.inputCaptureUid)
         "
         :title="
-          !store.state?.config.inputCaptureUid
-            ? 'Enable Return Audio Capture first to send an acoustic latency impulse'
+          !store.hasUpstream && !store.state?.config.inputCaptureUid
+            ? 'Enable Return Audio Capture (or Test Loopback on phone) first to measure acoustic latency'
             : 'Measure end-to-end acoustic round-trip latency'
         "
         class="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-zinc-800/80 px-2.5 py-1 text-xs text-zinc-200 transition hover:bg-zinc-800 disabled:opacity-40"

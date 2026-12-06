@@ -37,7 +37,7 @@ pub struct ServerState {
     pub ice_resolver: Arc<IceServerResolver>,
     pub rate_limiter: IpRateLimiter,
     pub bridge: Arc<InProcessSignalingBridge>,
-    pub allowed_origin: Option<(String, String, Option<u16>)>,
+    pub allowed_origin: RwLock<Option<(String, String, Option<u16>)>>,
     pub auth_semaphore: Arc<Semaphore>,
     pub shutdown_rx: watch::Receiver<bool>,
 }
@@ -103,7 +103,7 @@ impl EmbeddedServerHandle {
             ice_resolver,
             rate_limiter: IpRateLimiter::default(),
             bridge,
-            allowed_origin: parse_allowed_origin(&cfg.public_tunnel_url),
+            allowed_origin: RwLock::new(parse_allowed_origin(&cfg.public_tunnel_url)),
             auth_semaphore: Arc::new(Semaphore::new(32)),
             shutdown_rx: shutdown_rx.clone(),
         });
@@ -153,6 +153,10 @@ impl EmbeddedServerHandle {
 
     pub fn update_turn(&self, turn: TurnConfig, turn_secret: String) {
         self.state.ice_resolver.update_turn(turn, turn_secret);
+    }
+
+    pub fn update_public_tunnel_url(&self, tunnel_url: &str) {
+        *self.state.allowed_origin.write() = parse_allowed_origin(tunnel_url);
     }
 
     pub fn stop(&mut self) {
@@ -387,5 +391,34 @@ mod tests {
             err.to_string().contains("already in use"),
             "unexpected error: {err}"
         );
+    }
+
+    #[tokio::test]
+    async fn updates_allowed_origin_live_when_tunnel_url_changes() {
+        let (bridge, _rx) = InProcessSignalingBridge::new();
+        let srv = EmbeddedServerHandle::start(
+            ServerConfig {
+                port: 0,
+                bind_all_interfaces: false,
+                public_tunnel_url: String::new(),
+                passcode: "ABCD-EFGH".to_string(),
+                turn: TurnConfig::default(),
+                turn_secret: String::new(),
+            },
+            Arc::new(bridge),
+        )
+        .await
+        .unwrap();
+
+        assert!(srv.state.allowed_origin.read().is_none());
+        srv.update_public_tunnel_url("https://mic.example.com");
+        assert_eq!(
+            srv.state.allowed_origin.read().clone(),
+            Some(("https".to_string(), "mic.example.com".to_string(), Some(443)))
+        );
+        srv.update_public_tunnel_url("");
+        assert!(srv.state.allowed_origin.read().is_none());
+
+        srv.shutdown().await;
     }
 }

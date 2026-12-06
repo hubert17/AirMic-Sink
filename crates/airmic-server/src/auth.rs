@@ -32,10 +32,19 @@ fn normalize_rate_limit_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
+fn is_trusted_local_proxy(ip: IpAddr) -> bool {
+    if ip.is_loopback() {
+        return true;
+    }
+    // OrbStack / local VM bridge (RFC 2544 198.18.0.0/15) when `Bind 0.0.0.0` is enabled
+    matches!(ip, IpAddr::V4(v4) if v4.octets()[0] == 198 && matches!(v4.octets()[1], 18 | 19))
+}
+
 /// Extracts real client IP behind local Cloudflare Tunnel / reverse proxies.
-/// Forwarding headers are ONLY honored when the TCP peer is loopback (`127.0.0.1` / `::1`).
+/// Forwarding headers are ONLY honored when the TCP peer is loopback (`127.0.0.1` / `::1`)
+/// or an OrbStack local VM bridge (`198.18.0.0/15`).
 pub fn extract_client_ip(headers: &HeaderMap, peer: SocketAddr) -> IpAddr {
-    if !peer.ip().is_loopback() {
+    if !is_trusted_local_proxy(peer.ip()) {
         return peer.ip();
     }
     if let Some(cf) = headers
@@ -175,6 +184,13 @@ mod tests {
         headers.insert("cf-connecting-ip", HeaderValue::from_static("1.2.3.4"));
         let lan_peer = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 50), 40000));
         assert_eq!(extract_client_ip(&headers, lan_peer), lan_peer.ip());
+
+        let orbstack_peer =
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(198, 19, 249, 3), 40000));
+        assert_eq!(
+            extract_client_ip(&headers, orbstack_peer),
+            "1.2.3.4".parse::<IpAddr>().unwrap()
+        );
 
         let limiter = IpRateLimiter::default();
         let v6_a: IpAddr = "2001:db8:abcd:0001::1".parse().unwrap();
