@@ -1,15 +1,15 @@
-name: Release Windows Installers (x64 & ARM64)
+name: Release Desktop Installers (macOS & Windows)
 
 on:
   push:
     tags:
-      - 'v*-win*'
+      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Windows release tag name (e.g. v2.0.0-win)'
+        description: 'Release tag name (e.g. v2.0.0)'
         required: false
-        default: 'v2.0.0-win'
+        default: 'v2.0.0'
 
 permissions:
   contents: write
@@ -30,7 +30,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
           else
-            echo "tag=${{ inputs.tag || 'v2.0.0-win' }}" >> "$GITHUB_OUTPUT"
+            echo "tag=${{ inputs.tag || 'v2.0.0' }}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Ensure GitHub Release exists before parallel uploads
@@ -40,9 +40,9 @@ jobs:
           TAG="${{ steps.meta.outputs.tag }}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
-              --title "AirMic-Sink $TAG (Windows 11 x64 & ARM64)" \
+              --title "AirMic-Sink $TAG" \
               --target "${{ github.sha }}" \
-              --notes "Preparing Windows 11 (x64 & ARM64) installers for $TAG..."
+              --notes "Preparing macOS Apple Silicon and Windows 11 (x64 & ARM64) installers for $TAG..."
           fi
 
   release:
@@ -53,6 +53,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - name: macOS Apple Silicon
+            platform: macos-latest
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin
           - name: Windows 11 x64
             platform: windows-latest
             target: x86_64-pc-windows-msvc
@@ -81,6 +85,10 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
+
+      - name: Ensure CMake is installed for Opus build (macOS)
+        if: runner.os == 'macOS'
+        run: command -v cmake >/dev/null || brew install cmake
 
       - name: Setup MSVC ARM64 environment for Windows ARM64
         if: matrix.target == 'aarch64-pc-windows-msvc'
@@ -119,32 +127,38 @@ jobs:
       - name: Run Rust workspace tests
         run: cargo test --workspace --target ${{ matrix.target }}
 
-      - name: Build & Upload Windows Desktop Installers
+      - name: Build & Upload Desktop Installer
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           args: ${{ matrix.args }}
           tagName: ${{ needs.prepare-release.outputs.tag }}
-          releaseName: 'AirMic-Sink ${{ needs.prepare-release.outputs.tag }} (Windows 11 x64 & ARM64)'
+          releaseName: 'AirMic-Sink ${{ needs.prepare-release.outputs.tag }}'
           releaseBody: |
-            ## AirMic-Sink ${{ needs.prepare-release.outputs.tag }} — Windows 11 (x64 & ARM64) Release
+            ## AirMic-Sink ${{ needs.prepare-release.outputs.tag }} — macOS Apple Silicon & Windows 11 (x64 & ARM64)
 
-            ### Requirements
-            - **Windows:** Windows 11 (`x64` or `ARM64`) + **VB-Audio Virtual Cable** (`https://vb-audio.com/Cable/`) for virtual mic injection (2-way return audio uses driverless **WASAPI Loopback** with zero extra cables!)
-            - **Mobile Client:** Modern iOS Safari or Android Chrome/Edge (no native mobile install needed)
-            - **Remote Access:** **Cloudflare Tunnel (`cloudflared`)** running natively or in Docker Desktop
+            ### Downloads
+            - **macOS Apple Silicon (`arm64`):** `AirMic_*_aarch64.dmg`
+            - **Windows 11 x64:** `AirMic_*_x64_en-US.msi` or `AirMic_*_x64-setup.exe`
+            - **Windows 11 ARM64 (Snapdragon / Copilot+ PC):** `AirMic_*_arm64-setup.exe`
 
             ---
 
-            ### Installation & First-Run Setup (Windows 11 x64 & ARM64)
-            1. Download the Windows installer for your architecture:
-               - **Windows x64:** `AirMic_*_x64_en-US.msi` or `AirMic_*_x64-setup.exe`
-               - **Windows ARM64 (Snapdragon / Copilot+ PC):** `AirMic_*_arm64-setup.exe`
-            2. Install **VB-Audio Virtual Cable** (`https://vb-audio.com/Cable/`): extract the ZIP, run **`VBCABLE_Setup_x64.exe`** (or **`VBCABLE_Setup.exe`**) **as Administrator**, then click **Rescan** in AirMic.
-            3. Point native `cloudflared` to `http://127.0.0.1:8443` (or Docker `cloudflared` to `http://host.docker.internal:8443`) and save your `https://...` tunnel URL in **Pair / Tunnel**.
-            4. In Teams / Zoom / Discord:
-               - Set **Microphone** to **`CABLE Output (VB-Audio Virtual Cable)`** (AirMic injects into `CABLE Input` via WASAPI Exclusive / Low-Latency Shared).
-               - *(Optional driverless 2-way return audio)* Select **`Default System Output (WASAPI Loopback)`** under **Return Audio Capture** in AirMic—no extra virtual cables required!
+            ### macOS Apple Silicon Setup
+            - **Requirements:** macOS 12.0+ (`arm64`) + **BlackHole 2ch** (1-click install via Homebrew inside the app, or `brew install --cask blackhole-2ch`).
+            - **First-Run Gatekeeper (Required Once):**
+              ```bash
+              xattr -cr /Applications/AirMic.app
+              ```
+            - **Cloudflare Tunnel (`cloudflared`):** Route OrbStack/Docker to `http://host.docker.internal:8443` (or native to `http://127.0.0.1:8443`) and save your `https://...` URL in **Pair / Tunnel**.
+            - **Teams / Zoom / Discord:** Set **Microphone** to **BlackHole 2ch** *(optional 2-way return via VB-Cable or BlackHole 16ch)*. Global mute shortcut: `⌘⇧M`.
+
+            ---
+
+            ### Windows 11 (x64 & ARM64) Setup
+            - **Requirements:** Windows 11 (`x64` or `ARM64`) + **VB-Audio Virtual Cable** (`https://vb-audio.com/Cable/`): extract the ZIP and run `VBCABLE_Setup_x64.exe` (or `VBCABLE_Setup.exe`) **as Administrator**, then click **Rescan** in AirMic.
+            - **Cloudflare Tunnel (`cloudflared`):** Point native `cloudflared` to `http://127.0.0.1:8443` (or Docker to `http://host.docker.internal:8443`) and save your `https://...` URL in **Pair / Tunnel**.
+            - **Teams / Zoom / Discord:** Set **Microphone** to `CABLE Output (VB-Audio Virtual Cable)`. For driverless 2-way return audio, select `Default System Output (WASAPI Loopback)` under **Return Audio Capture** in AirMic. Global mute shortcut: `Ctrl+Alt+M`.
           releaseDraft: false
           prerelease: false
