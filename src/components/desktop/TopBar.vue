@@ -1,9 +1,43 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { Power, QrCode, Radio } from '@lucide/vue';
 import { useDesktopStore } from '@/stores/desktopStore';
 
 const store = useDesktopStore();
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.0.0';
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.1.0';
+
+const tunnelIndicator = computed(() => {
+  const mode = store.state?.config.tunnelMode ?? 'external';
+  const status = store.state?.tunnel.status ?? 'disabled';
+  if (mode === 'external' && status === 'disabled') {
+    return null;
+  }
+  switch (status) {
+    case 'connected':
+      return {
+        dotClass: 'bg-emerald-400',
+        title: `Tunnel connected (${mode === 'quickTunnel' ? 'Quick Tunnel' : 'Built-in Token'})`,
+      };
+    case 'downloading':
+    case 'starting':
+      return {
+        dotClass: 'animate-pulse bg-amber-400',
+        title: status === 'downloading' ? 'Downloading cloudflared...' : 'Tunnel connecting...',
+      };
+    case 'error':
+      return {
+        dotClass: 'bg-rose-400',
+        title: store.state?.tunnel.lastError || 'Tunnel error',
+      };
+    case 'stopped':
+      return {
+        dotClass: 'bg-zinc-500',
+        title: 'Built-in tunnel stopped',
+      };
+    default:
+      return null;
+  }
+});
 </script>
 
 <template>
@@ -25,13 +59,7 @@ const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2
             v{{ appVersion }}
           </span>
         </div>
-        <p class="text-xs text-zinc-400">
-          {{
-            store.isWindows
-              ? 'Windows WASAPI Exclusive Bridge · Embedded Tunnel Server'
-              : 'Apple Silicon CoreAudio Bridge · Embedded Tunnel Server'
-          }}
-        </p>
+        <p class="text-xs text-zinc-400">Ultra-Low-Latency WebRTC Mic</p>
       </div>
     </div>
 
@@ -63,11 +91,17 @@ const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2
       <!-- QR / Tunnel Pairing Button -->
       <button
         type="button"
+        :title="tunnelIndicator?.title ?? 'Configure Cloudflare Tunnel & Mobile Pairing'"
         class="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-zinc-800/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-violet-400/40 hover:bg-zinc-800"
         @click="store.pairingModalOpen = true"
       >
         <QrCode class="h-3.5 w-3.5 text-violet-300" />
         <span>Pair / Tunnel</span>
+        <span
+          v-if="tunnelIndicator"
+          class="h-2 w-2 rounded-full"
+          :class="tunnelIndicator.dotClass"
+        />
       </button>
 
       <!-- Start / Stop Embedded Server -->

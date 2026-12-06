@@ -1,7 +1,7 @@
 {
   "name": "AirMic-Sink",
-  "short_name": "AirMic",
-  "description": "Ultra-low latency WebRTC remote microphone",
+  "short_name": "AirMic-Sink",
+  "description": "Ultra-Low-Latency WebRTC Mic",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#09090b",

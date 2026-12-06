@@ -89,6 +89,7 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 tauri::async_runtime::spawn(async move {
                     let state = handle.state::<AppState>();
                     state.stop_server().await;
+                    state.tunnel.stop().await;
                     state.stop_440hz_test();
                     handle.exit(0);
                 });

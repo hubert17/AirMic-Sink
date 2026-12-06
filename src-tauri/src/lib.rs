@@ -1,6 +1,7 @@
 mod config;
 mod logging;
 mod tray;
+mod tunnel;
 
 use airmic_audio::platform::{
     DeviceChangeWatcher, check_driver_setup_status_from_devices, create_virtual_sink,
@@ -19,8 +20,8 @@ use airmic_rtc::{
 use airmic_server::ws_hub::InProcessSignalingBridge;
 use airmic_server::{EmbeddedServerHandle, ServerConfig};
 use config::{
-    PersistedConfig, PersistedSecrets, app_support_dir, generate_passcode, load_config,
-    load_or_create_secrets, save_config, save_secrets,
+    PersistedConfig, PersistedSecrets, TunnelMode, TunnelProtocol, app_support_dir,
+    generate_passcode, load_config, load_or_create_secrets, save_config, save_secrets,
 };
 use logging::{LogBuffer, UiLogEntry, init_logging};
 use parking_lot::Mutex;
@@ -31,6 +32,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
+use tunnel::{TunnelManager, TunnelRuntimeSnapshot, normalize_tunnel_token};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,8 +47,10 @@ pub struct AppStateSnapshot {
     pub config: PersistedConfig,
     pub stream_passcode: String,
     pub has_turn_secret: bool,
+    pub has_tunnel_token: bool,
     pub magic_link: String,
     pub orbstack_origin: String,
+    pub tunnel: TunnelRuntimeSnapshot,
     pub virtual_devices: Vec<VirtualAudioDevice>,
     pub driver_status: DriverSetupStatus,
 }
@@ -68,6 +72,7 @@ pub struct AppState {
     pub virtual_devices: Mutex<Vec<VirtualAudioDevice>>,
     pub logs: LogBuffer,
     pub logs_dir: PathBuf,
+    pub tunnel: Arc<TunnelManager>,
     server_handle: tokio::sync::Mutex<Option<EmbeddedServerHandle>>,
     rtc_handle: Mutex<Option<ReceiverEngineHandle>>,
     sine_test: Mutex<Option<SineWaveTestRunner>>,
@@ -89,6 +94,23 @@ impl AppState {
         }
     }
 
+    pub fn effective_tunnel_url(&self) -> String {
+        let cfg = self.config.lock().clone();
+        let tunnel = self.tunnel.snapshot();
+        match cfg.tunnel_mode {
+            TunnelMode::QuickTunnel => tunnel.active_url.unwrap_or_default(),
+            TunnelMode::ManagedToken => {
+                let configured = cfg.public_tunnel_url.trim();
+                if !configured.is_empty() {
+                    configured.to_string()
+                } else {
+                    tunnel.active_url.unwrap_or_default()
+                }
+            }
+            TunnelMode::External => cfg.public_tunnel_url.trim().to_string(),
+        }
+    }
+
     pub async fn start_server(&self) -> Result<(), String> {
         let mut srv_guard = self.server_handle.lock().await;
         if srv_guard.is_some() {
@@ -100,6 +122,7 @@ impl AppState {
 
         let cfg = self.config.lock().clone();
         let secrets = self.secrets.lock().clone();
+        let effective_url = self.effective_tunnel_url();
 
         let Some(output_uid) = cfg.output_sink_uid.clone() else {
             let msg = missing_virtual_sink_message().to_string();
@@ -114,7 +137,7 @@ impl AppState {
             ServerConfig {
                 port: cfg.server_port,
                 bind_all_interfaces: cfg.bind_all_interfaces,
-                public_tunnel_url: cfg.public_tunnel_url.clone(),
+                public_tunnel_url: effective_url,
                 passcode: secrets.stream_passcode.clone(),
                 turn: cfg.turn.clone(),
                 turn_secret: secrets.turn_secret.clone(),
@@ -148,11 +171,42 @@ impl AppState {
 
         *self.rtc_handle.lock() = Some(rtc);
         *srv_guard = Some(srv);
+        drop(srv_guard);
+
+        if cfg.tunnel_mode != TunnelMode::External
+            && cfg.auto_start_tunnel
+            && !self.tunnel.is_active()
+        {
+            let has_bin = self.tunnel.has_binary_installed();
+            let token_opt = if cfg.tunnel_mode == TunnelMode::ManagedToken {
+                let t = secrets.cloudflare_tunnel_token.trim().to_string();
+                if t.is_empty() { None } else { Some(t) }
+            } else {
+                None
+            };
+
+            if !has_bin {
+                tracing::info!(
+                    "Cloudflare tunnel auto-start skipped: cloudflared is not installed yet. Open Pair / Tunnel to download and start it."
+                );
+            } else if cfg.tunnel_mode == TunnelMode::ManagedToken && token_opt.is_none() {
+                tracing::warn!(
+                    "Cloudflare tunnel auto-start skipped: no Cloudflare Tunnel Token is saved."
+                );
+            } else if let Err(err) = self
+                .tunnel
+                .start(cfg.tunnel_mode, cfg.tunnel_protocol, cfg.server_port, token_opt)
+                .await
+            {
+                tracing::warn!("Cloudflare tunnel auto-start failed: {err}");
+            }
+        }
         Ok(())
     }
 
     pub async fn stop_server(&self) {
         *self.last_server_error.lock() = None;
+        self.tunnel.stop().await;
         let rtc_opt = self.rtc_handle.lock().take();
         if let Some(rtc) = rtc_opt {
             rtc.shutdown().await;
@@ -244,10 +298,11 @@ impl AppState {
             ),
         };
 
-        let base_url = if cfg.public_tunnel_url.trim().is_empty() {
+        let effective_url = self.effective_tunnel_url();
+        let base_url = if effective_url.trim().is_empty() {
             format!("http://127.0.0.1:{}", cfg.server_port)
         } else {
-            cfg.public_tunnel_url.trim().trim_end_matches('/').to_string()
+            effective_url.trim().trim_end_matches('/').to_string()
         };
         let magic_link = format!("{base_url}/#key={}", secrets.stream_passcode);
         let orbstack_origin = format!("http://host.docker.internal:{}", cfg.server_port);
@@ -265,8 +320,10 @@ impl AppState {
             config: cfg,
             stream_passcode: secrets.stream_passcode,
             has_turn_secret: !secrets.turn_secret.trim().is_empty(),
+            has_tunnel_token: !secrets.cloudflare_tunnel_token.trim().is_empty(),
             magic_link,
             orbstack_origin,
+            tunnel: self.tunnel.snapshot(),
             virtual_devices: devices,
             driver_status,
         }
@@ -299,22 +356,180 @@ async fn update_server_settings(
     state: tauri::State<'_, AppState>,
 ) -> Result<AppStateSnapshot, String> {
     let was_running = state.is_server_running();
-    let restart_needed = {
+    let tunnel_was_active = state.tunnel.is_active();
+    let (restart_needed, port_changed, next_port, mode, protocol) = {
         let mut cfg = state.config.lock();
-        let changed_bind = cfg.server_port != port || cfg.bind_all_interfaces != bind_all_interfaces;
-        cfg.server_port = port.max(1024);
+        let clamped_port = port.max(1024);
+        let port_changed = cfg.server_port != clamped_port;
+        let changed_bind = port_changed || cfg.bind_all_interfaces != bind_all_interfaces;
+        cfg.server_port = clamped_port;
         cfg.bind_all_interfaces = bind_all_interfaces;
         cfg.public_tunnel_url = public_tunnel_url.trim().to_string();
         cfg.auto_start_server = auto_start_server;
         save_config(&cfg);
-        changed_bind
+        (
+            changed_bind,
+            port_changed,
+            cfg.server_port,
+            cfg.tunnel_mode,
+            cfg.tunnel_protocol,
+        )
     };
 
     if was_running && restart_needed {
         state.stop_server().await;
         state.start_server().await?;
-    } else if was_running && let Some(srv) = state.server_handle.lock().await.as_ref() {
-        srv.update_public_tunnel_url(&public_tunnel_url);
+    } else if was_running {
+        let effective_url = state.effective_tunnel_url();
+        if let Some(srv) = state.server_handle.lock().await.as_ref() {
+            srv.update_public_tunnel_url(&effective_url);
+        }
+    }
+
+    if port_changed && tunnel_was_active && !was_running && mode != TunnelMode::External {
+        let token = if mode == TunnelMode::ManagedToken {
+            let t = state.secrets.lock().cloudflare_tunnel_token.clone();
+            if t.trim().is_empty() { None } else { Some(t) }
+        } else {
+            None
+        };
+        let _ = state.tunnel.start(mode, protocol, next_port, token).await;
+    }
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+async fn update_tunnel_settings(
+    mode: TunnelMode,
+    protocol: TunnelProtocol,
+    auto_start_tunnel: bool,
+    tunnel_token: Option<String>,
+    clear_tunnel_token: Option<bool>,
+    state: tauri::State<'_, AppState>,
+) -> Result<AppStateSnapshot, String> {
+    let mut token_changed = false;
+    let cleared = clear_tunnel_token.unwrap_or(false);
+
+    let normalized_new_token = if !cleared
+        && let Some(raw_tok) = tunnel_token.as_deref()
+        && !raw_tok.trim().is_empty()
+    {
+        Some(normalize_tunnel_token(raw_tok)?)
+    } else {
+        None
+    };
+
+    {
+        let mut sec = state.secrets.lock();
+        if cleared {
+            if !sec.cloudflare_tunnel_token.is_empty() {
+                sec.cloudflare_tunnel_token.clear();
+                save_secrets(&sec);
+                token_changed = true;
+            }
+        } else if let Some(tok) = normalized_new_token
+            && sec.cloudflare_tunnel_token != tok
+        {
+            sec.cloudflare_tunnel_token = tok;
+            save_secrets(&sec);
+            token_changed = true;
+        }
+    }
+
+    let (mode_changed, protocol_changed, server_port) = {
+        let mut cfg = state.config.lock();
+        let mode_changed = cfg.tunnel_mode != mode;
+        let protocol_changed = cfg.tunnel_protocol != protocol;
+        cfg.tunnel_mode = mode;
+        cfg.tunnel_protocol = protocol;
+        cfg.auto_start_tunnel = auto_start_tunnel;
+        save_config(&cfg);
+        (mode_changed, protocol_changed, cfg.server_port)
+    };
+
+    let was_active = state.tunnel.is_active();
+    if mode == TunnelMode::External {
+        state.tunnel.stop().await;
+        state.tunnel.set_mode_and_protocol(mode, protocol);
+    } else if was_active && (mode_changed || protocol_changed || token_changed) {
+        if cleared && mode == TunnelMode::ManagedToken {
+            state.tunnel.stop().await;
+            state.tunnel.set_mode_and_protocol(mode, protocol);
+        } else {
+            let token = if mode == TunnelMode::ManagedToken {
+                let t = state.secrets.lock().cloudflare_tunnel_token.clone();
+                if t.trim().is_empty() { None } else { Some(t) }
+            } else {
+                None
+            };
+            if mode == TunnelMode::ManagedToken && token.is_none() {
+                state.tunnel.stop().await;
+                state.tunnel.set_mode_and_protocol(mode, protocol);
+            } else {
+                state.tunnel.start(mode, protocol, server_port, token).await?;
+            }
+        }
+    } else {
+        state.tunnel.set_mode_and_protocol(mode, protocol);
+    }
+
+    let effective_url = state.effective_tunnel_url();
+    if let Some(srv) = state.server_handle.lock().await.as_ref() {
+        srv.update_public_tunnel_url(&effective_url);
+    }
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+async fn start_tunnel(state: tauri::State<'_, AppState>) -> Result<AppStateSnapshot, String> {
+    let (mode, protocol, server_port) = {
+        let cfg = state.config.lock();
+        (cfg.tunnel_mode, cfg.tunnel_protocol, cfg.server_port)
+    };
+    let token = if mode == TunnelMode::ManagedToken {
+        let t = state.secrets.lock().cloudflare_tunnel_token.clone();
+        if t.trim().is_empty() { None } else { Some(t) }
+    } else {
+        None
+    };
+
+    state.tunnel.start(mode, protocol, server_port, token).await?;
+    let effective_url = state.effective_tunnel_url();
+    if let Some(srv) = state.server_handle.lock().await.as_ref() {
+        srv.update_public_tunnel_url(&effective_url);
+    }
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+async fn stop_tunnel(state: tauri::State<'_, AppState>) -> Result<AppStateSnapshot, String> {
+    state.tunnel.stop().await;
+    let effective_url = state.effective_tunnel_url();
+    if let Some(srv) = state.server_handle.lock().await.as_ref() {
+        srv.update_public_tunnel_url(&effective_url);
+    }
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+async fn install_or_update_cloudflared(
+    state: tauri::State<'_, AppState>,
+) -> Result<AppStateSnapshot, String> {
+    state.tunnel.install_or_update().await?;
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+async fn check_cloudflared_update(
+    force: Option<bool>,
+    state: tauri::State<'_, AppState>,
+) -> Result<AppStateSnapshot, String> {
+    if let Err(err) = state
+        .tunnel
+        .check_latest_release(force.unwrap_or(false))
+        .await
+    {
+        tracing::debug!("Skipping cloudflared release check: {err}");
     }
     Ok(state.snapshot())
 }
@@ -815,6 +1030,11 @@ pub fn run() {
 
     let auto_start = cfg.auto_start_server && cfg.output_sink_uid.is_some();
     let shortcut_str = cfg.global_mute_shortcut.clone();
+    let tunnel = Arc::new(TunnelManager::new(
+        support_dir.join("bin"),
+        cfg.tunnel_mode,
+        cfg.tunnel_protocol,
+    ));
 
     let app_state = AppState {
         controls,
@@ -823,6 +1043,7 @@ pub fn run() {
         virtual_devices: Mutex::new(devices),
         logs,
         logs_dir,
+        tunnel,
         server_handle: tokio::sync::Mutex::new(None),
         rtc_handle: Mutex::new(None),
         sine_test: Mutex::new(None),
@@ -847,6 +1068,19 @@ pub fn run() {
         .manage(app_state)
         .setup(move |app| {
             tray::setup_tray(app.handle())?;
+
+            let handle_for_tunnel = app.handle().clone();
+            app.state::<AppState>().tunnel.set_on_change(move || {
+                let h = handle_for_tunnel.clone();
+                tauri::async_runtime::spawn(async move {
+                    let st = h.state::<AppState>();
+                    let effective = st.effective_tunnel_url();
+                    if let Some(srv) = st.server_handle.lock().await.as_ref() {
+                        srv.update_public_tunnel_url(&effective);
+                    }
+                    let _ = h.emit("airmic://state-dirty", ());
+                });
+            });
 
             #[cfg(target_os = "windows")]
             if let Some(win) = app.get_webview_window("main") {
@@ -922,7 +1156,10 @@ pub fn run() {
         .on_window_event(|win, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let st = win.app_handle().state::<AppState>();
-                if st.is_server_running() || st.sine_test.lock().is_some() {
+                if st.is_server_running()
+                    || st.tunnel.is_active()
+                    || st.sine_test.lock().is_some()
+                {
                     api.prevent_close();
                     let _ = win.hide();
                 }
@@ -933,6 +1170,11 @@ pub fn run() {
             start_server,
             stop_server,
             update_server_settings,
+            update_tunnel_settings,
+            start_tunnel,
+            stop_tunnel,
+            install_or_update_cloudflared,
+            check_cloudflared_update,
             regenerate_passcode,
             set_custom_passcode,
             rescan_virtual_devices,
@@ -957,15 +1199,18 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building AirMic Tauri application")
         .run(|app, event| {
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen {
-                has_visible_windows: false,
-                ..
-            } = event
-            {
-                tray::show_main_window(app);
+            match event {
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen {
+                    has_visible_windows: false,
+                    ..
+                } => {
+                    tray::show_main_window(app);
+                }
+                tauri::RunEvent::Exit => {
+                    app.state::<AppState>().tunnel.force_kill_sync();
+                }
+                _ => {}
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = (app, event);
         });
 }

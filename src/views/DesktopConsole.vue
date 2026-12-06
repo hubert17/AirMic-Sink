@@ -6,6 +6,7 @@ import DriverSetupBanner from '@/components/desktop/DriverSetupBanner.vue';
 import LogsDrawer from '@/components/desktop/LogsDrawer.vue';
 import ServerPairingModal from '@/components/desktop/ServerPairingModal.vue';
 import TopBar from '@/components/desktop/TopBar.vue';
+import TunnelUrlBanner from '@/components/desktop/TunnelUrlBanner.vue';
 import TurnSettingsCard from '@/components/desktop/TurnSettingsCard.vue';
 import VoiceDspCard from '@/components/desktop/VoiceDspCard.vue';
 import { useDesktopStore } from '@/stores/desktopStore';
@@ -40,7 +41,7 @@ onBeforeUnmount(() => {
       @mousedown.left="onTitlebarMouseDown"
     >
       <span class="pointer-events-none text-xs font-medium tracking-wide text-zinc-400">
-        AirMic
+        AirMic-Sink
       </span>
     </div>
 
@@ -56,6 +57,7 @@ onBeforeUnmount(() => {
           <span>{{ activeError }}</span>
         </div>
 
+        <TunnelUrlBanner />
         <DriverSetupBanner />
         <AudioRoutingCard />
         <VoiceDspCard />

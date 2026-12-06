@@ -38,10 +38,47 @@ export interface DriverSetupStatus {
   detectedNames: string[];
 }
 
+export type TunnelMode = 'external' | 'managedToken' | 'quickTunnel';
+
+export type TunnelProtocol = 'auto' | 'quic' | 'http2';
+
+export type TunnelStatus =
+  | 'disabled'
+  | 'stopped'
+  | 'downloading'
+  | 'starting'
+  | 'connected'
+  | 'error';
+
+export interface TunnelBinaryInfo {
+  installed: boolean;
+  path: string | null;
+  version: string | null;
+  source: 'managed' | 'system' | 'none' | string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+}
+
+export interface TunnelRuntimeSnapshot {
+  mode: TunnelMode;
+  protocol: TunnelProtocol;
+  status: TunnelStatus;
+  activeUrl: string | null;
+  readyConnections: number;
+  activeProtocol: string | null;
+  ingressWarning: string | null;
+  lastError: string | null;
+  downloadProgressPct: number | null;
+  binary: TunnelBinaryInfo;
+}
+
 export interface PersistedConfig {
   serverPort: number;
   bindAllInterfaces: boolean;
   publicTunnelUrl: string;
+  tunnelMode: TunnelMode;
+  tunnelProtocol: TunnelProtocol;
+  autoStartTunnel: boolean;
   autoStartServer: boolean;
   hasSavedRouting: boolean;
   outputSinkUid: string | null;
@@ -63,8 +100,10 @@ export interface AppStateSnapshot {
   config: PersistedConfig;
   streamPasscode: string;
   hasTurnSecret: boolean;
+  hasTunnelToken: boolean;
   magicLink: string;
   orbstackOrigin: string;
+  tunnel: TunnelRuntimeSnapshot;
   virtualDevices: VirtualAudioDevice[];
   driverStatus: DriverSetupStatus;
 }

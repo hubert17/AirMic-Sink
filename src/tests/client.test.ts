@@ -6,6 +6,7 @@ import {
   isBluetoothMicLabel,
   rewriteSdpOpusFmtp,
 } from '../composables/useWebRtcClient';
+import { extractCloudflareTunnelToken } from '../utils/tunnelToken';
 
 describe('Mobile WebRTC Client helpers', () => {
   it('extracts passcode from #key= hash fragment cleanly', () => {
@@ -66,5 +67,60 @@ describe('Mobile WebRTC Client helpers', () => {
     // Pasting full code with or without hyphen normalizes cleanly
     expect(formatPasscodeInput('', 'abcd1234')).toBe('ABCD-1234');
     expect(formatPasscodeInput('', 'abcd-1234')).toBe('ABCD-1234');
+  });
+});
+
+describe('Cloudflare Tunnel token extractor', () => {
+  const tok = 'eyJhIjoiYWJjZGVmMTIzNDU2Nzg5MCIsInQiOiIxMjM0NTY3OCIsInMiOiJ4eXphYmMxMjMifQ==';
+
+  it('extracts token from macOS brew + service install and manual commands', () => {
+    expect(
+      extractCloudflareTunnelToken(
+        `brew install cloudflared && sudo cloudflared service install ${tok}`,
+      ),
+    ).toEqual({ token: tok, extractedFromCommand: true });
+
+    expect(extractCloudflareTunnelToken(`sudo cloudflared service install ${tok}`)).toEqual({
+      token: tok,
+      extractedFromCommand: true,
+    });
+
+    expect(extractCloudflareTunnelToken(`cloudflared tunnel run --token ${tok}`)).toEqual({
+      token: tok,
+      extractedFromCommand: true,
+    });
+  });
+
+  it('extracts token from Windows, multi-line Debian, Docker, and env syntax', () => {
+    expect(extractCloudflareTunnelToken(`cloudflared.exe service install "${tok}"`)).toEqual({
+      token: tok,
+      extractedFromCommand: true,
+    });
+
+    expect(
+      extractCloudflareTunnelToken(
+        `curl -L --output cloudflared.deb https://example.com/cf.deb &&\n sudo dpkg -i cloudflared.deb &&\n sudo cloudflared service install ${tok}`,
+      ),
+    ).toEqual({ token: tok, extractedFromCommand: true });
+
+    expect(
+      extractCloudflareTunnelToken(
+        `docker run cloudflare/cloudflared:latest tunnel --no-autoupdate run --token ${tok}`,
+      ),
+    ).toEqual({ token: tok, extractedFromCommand: true });
+
+    expect(extractCloudflareTunnelToken(`TUNNEL_TOKEN="${tok}"`)).toEqual({
+      token: tok,
+      extractedFromCommand: true,
+    });
+  });
+
+  it('accepts raw token without flagging command extraction and rejects invalid text', () => {
+    expect(extractCloudflareTunnelToken(`  ${tok}  `)).toEqual({
+      token: tok,
+      extractedFromCommand: false,
+    });
+    expect(extractCloudflareTunnelToken('brew install cloudflared')).toBeNull();
+    expect(extractCloudflareTunnelToken('short')).toBeNull();
   });
 });

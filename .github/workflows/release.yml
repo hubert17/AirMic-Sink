@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v2.0.0)'
+        description: 'Release tag name (e.g. v2.1.0)'
         required: false
-        default: 'v2.0.0'
+        default: 'v2.1.0'
 
 permissions:
   contents: write
@@ -30,7 +30,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
           else
-            echo "tag=${{ inputs.tag || 'v2.0.0' }}" >> "$GITHUB_OUTPUT"
+            echo "tag=${{ inputs.tag || 'v2.1.0' }}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Ensure GitHub Release exists before parallel uploads
@@ -145,20 +145,25 @@ jobs:
 
             ---
 
+            ### What's New
+            - **Built-in Managed `cloudflared` Sidecar (3 Modes):** Run **Built-in Token** (paste any Cloudflare Zero Trust command or token—AirMic extracts it automatically, stores it with `0600` perms, and injects `TUNNEL_TOKEN` via env var), **Quick Tunnel** (1-click zero-account `*.trycloudflare.com`), or **External** (OrbStack/Docker/CLI).
+            - **SHA-256 Verified Auto-Download & Update Checks:** AirMic downloads official `cloudflared` releases on demand, verifies SHA-256 checksums, checks for newer versions automatically when **Pair / Tunnel** is viewed, and cleans up cleanly on exit (including Windows Job Object).
+            - **Live Tunnel URL & QR Banner:** Active tunnel URLs appear right below the header with **Copy Link** (including `#key=` auto-passcode) and **Show QR**.
+
             ### macOS Apple Silicon Setup
             - **Requirements:** macOS 12.0+ (`arm64`) + **BlackHole 2ch** (1-click install via Homebrew inside the app, or `brew install --cask blackhole-2ch`).
             - **First-Run Gatekeeper (Required Once):**
               ```bash
               xattr -cr /Applications/AirMic.app
               ```
-            - **Cloudflare Tunnel (`cloudflared`):** Route OrbStack/Docker to `http://host.docker.internal:8443` (or native to `http://127.0.0.1:8443`) and save your `https://...` URL in **Pair / Tunnel**.
+            - **Cloudflare Tunnel (`cloudflared`):** Open **Pair / Tunnel** → **Built-in Token** (paste any Cloudflare install/run command, with Zero Trust ingress pointed to `http://127.0.0.1:8443`) or **Quick Tunnel** (`*.trycloudflare.com`), or use **External** for OrbStack/Docker (`http://host.docker.internal:8443`).
             - **Teams / Zoom / Discord:** Set **Microphone** to **BlackHole 2ch** *(optional 2-way return via VB-Cable or BlackHole 16ch)*. Global mute shortcut: `⌘⇧M`.
 
             ---
 
             ### Windows 11 (x64 & ARM64) Setup
             - **Requirements:** Windows 11 (`x64` or `ARM64`) + **VB-Audio Virtual Cable** (`https://vb-audio.com/Cable/`): extract the ZIP and run `VBCABLE_Setup_x64.exe` (or `VBCABLE_Setup.exe`) **as Administrator**, then click **Rescan** in AirMic.
-            - **Cloudflare Tunnel (`cloudflared`):** Point native `cloudflared` to `http://127.0.0.1:8443` (or Docker to `http://host.docker.internal:8443`) and save your `https://...` URL in **Pair / Tunnel**.
+            - **Cloudflare Tunnel (`cloudflared`):** Open **Pair / Tunnel** → **Built-in Token** (Zero Trust ingress `http://127.0.0.1:8443`) or **Quick Tunnel** (`*.trycloudflare.com`) to let AirMic manage `cloudflared.exe` as a hidden sidecar, or use **External**.
             - **Teams / Zoom / Discord:** Set **Microphone** to `CABLE Output (VB-Audio Virtual Cable)`. For driverless 2-way return audio, select `Default System Output (WASAPI Loopback)` under **Return Audio Capture** in AirMic. Global mute shortcut: `Ctrl+Alt+M`.
           releaseDraft: false
           prerelease: false

@@ -6,6 +6,8 @@ import type {
   DspSettings,
   ReceiverTelemetrySnapshot,
   TelemetryEventPayload,
+  TunnelMode,
+  TunnelProtocol,
   TurnConfig,
   UiLogEntry,
 } from '@/types/airmic';
@@ -34,6 +36,7 @@ export const useDesktopStore = defineStore('desktop', () => {
   const logs = ref<UiLogEntry[]>([]);
   const errorMsg = ref<string | null>(null);
   const busyAction = ref(false);
+  const checkingCloudflaredUpdate = ref(false);
   const pairingModalOpen = ref(false);
   const logsDrawerExpanded = ref(false);
 
@@ -181,6 +184,81 @@ export const useDesktopStore = defineStore('desktop', () => {
     } catch (e) {
       errorMsg.value = String(e);
       return false;
+    }
+  }
+
+  async function updateTunnelSettings(
+    mode: TunnelMode,
+    protocol: TunnelProtocol,
+    autoStartTunnel: boolean,
+    tunnelToken?: string,
+    clearTunnelToken?: boolean,
+  ): Promise<boolean> {
+    errorMsg.value = null;
+    try {
+      state.value = await tauriInvoke<AppStateSnapshot>('update_tunnel_settings', {
+        mode,
+        protocol,
+        autoStartTunnel,
+        tunnelToken: tunnelToken ?? null,
+        clearTunnelToken: clearTunnelToken ?? false,
+      });
+      return true;
+    } catch (e) {
+      errorMsg.value = String(e);
+      return false;
+    }
+  }
+
+  async function startTunnel(): Promise<boolean> {
+    errorMsg.value = null;
+    busyAction.value = true;
+    try {
+      state.value = await tauriInvoke<AppStateSnapshot>('start_tunnel');
+      return true;
+    } catch (e) {
+      errorMsg.value = String(e);
+      return false;
+    } finally {
+      busyAction.value = false;
+    }
+  }
+
+  async function stopTunnel(): Promise<void> {
+    errorMsg.value = null;
+    busyAction.value = true;
+    try {
+      state.value = await tauriInvoke<AppStateSnapshot>('stop_tunnel');
+    } catch (e) {
+      errorMsg.value = String(e);
+    } finally {
+      busyAction.value = false;
+    }
+  }
+
+  async function installOrUpdateCloudflared(): Promise<boolean> {
+    errorMsg.value = null;
+    busyAction.value = true;
+    try {
+      state.value = await tauriInvoke<AppStateSnapshot>('install_or_update_cloudflared');
+      return true;
+    } catch (e) {
+      errorMsg.value = String(e);
+      return false;
+    } finally {
+      busyAction.value = false;
+    }
+  }
+
+  async function checkCloudflaredUpdate(force = false): Promise<void> {
+    if (checkingCloudflaredUpdate.value) return;
+    checkingCloudflaredUpdate.value = true;
+    try {
+      state.value = await tauriInvoke<AppStateSnapshot>('check_cloudflared_update', { force });
+    } catch {
+      // Silently ignore offline or rate-limited release checks
+    } finally {
+      checkingCloudflaredUpdate.value = false;
     }
   }
 
@@ -347,6 +425,7 @@ export const useDesktopStore = defineStore('desktop', () => {
     logs,
     errorMsg,
     busyAction,
+    checkingCloudflaredUpdate,
     pairingModalOpen,
     logsDrawerExpanded,
     isMac,
@@ -359,6 +438,11 @@ export const useDesktopStore = defineStore('desktop', () => {
     openLogsFolder,
     toggleServer,
     updateServerSettings,
+    updateTunnelSettings,
+    startTunnel,
+    stopTunnel,
+    installOrUpdateCloudflared,
+    checkCloudflaredUpdate,
     regeneratePasscode,
     setCustomPasscode,
     rescanDevices,

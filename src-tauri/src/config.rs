@@ -8,12 +8,43 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TunnelMode {
+    #[default]
+    External,
+    ManagedToken,
+    QuickTunnel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TunnelProtocol {
+    #[default]
+    Auto,
+    Quic,
+    Http2,
+}
+
+impl TunnelProtocol {
+    pub fn as_cli_arg(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Quic => "quic",
+            Self::Http2 => "http2",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PersistedConfig {
     pub server_port: u16,
     pub bind_all_interfaces: bool,
     pub public_tunnel_url: String,
+    pub tunnel_mode: TunnelMode,
+    pub tunnel_protocol: TunnelProtocol,
+    pub auto_start_tunnel: bool,
     pub auto_start_server: bool,
     pub has_saved_routing: bool,
     pub output_sink_uid: Option<String>,
@@ -30,6 +61,9 @@ impl Default for PersistedConfig {
             server_port: 8443,
             bind_all_interfaces: false,
             public_tunnel_url: String::new(),
+            tunnel_mode: TunnelMode::External,
+            tunnel_protocol: TunnelProtocol::Auto,
+            auto_start_tunnel: true,
             auto_start_server: true,
             has_saved_routing: false,
             output_sink_uid: None,
@@ -50,6 +84,7 @@ impl Default for PersistedConfig {
 pub struct PersistedSecrets {
     pub stream_passcode: String,
     pub turn_secret: String,
+    pub cloudflare_tunnel_token: String,
 }
 
 impl Default for PersistedSecrets {
@@ -57,6 +92,7 @@ impl Default for PersistedSecrets {
         Self {
             stream_passcode: generate_passcode(),
             turn_secret: String::new(),
+            cloudflare_tunnel_token: String::new(),
         }
     }
 }
@@ -150,5 +186,25 @@ mod tests {
         let parsed: PersistedConfig = serde_json::from_str("{not valid json").unwrap_or_default();
         assert_eq!(parsed.server_port, 8443);
         assert!(parsed.auto_start_server);
+        assert_eq!(parsed.tunnel_mode, TunnelMode::External);
+        assert_eq!(parsed.tunnel_protocol, TunnelProtocol::Auto);
+        assert!(parsed.auto_start_tunnel);
+    }
+
+    #[test]
+    fn legacy_config_and_secrets_deserialize_with_tunnel_defaults() {
+        let legacy_cfg = r#"{"serverPort":9000,"bindAllInterfaces":true,"publicTunnelUrl":"https://mic.example.com"}"#;
+        let parsed_cfg: PersistedConfig = serde_json::from_str(legacy_cfg).unwrap();
+        assert_eq!(parsed_cfg.server_port, 9000);
+        assert!(parsed_cfg.bind_all_interfaces);
+        assert_eq!(parsed_cfg.tunnel_mode, TunnelMode::External);
+        assert_eq!(parsed_cfg.tunnel_protocol, TunnelProtocol::Auto);
+        assert!(parsed_cfg.auto_start_tunnel);
+
+        let legacy_sec = r#"{"streamPasscode":"ABCD-1234","turnSecret":"secret"}"#;
+        let parsed_sec: PersistedSecrets = serde_json::from_str(legacy_sec).unwrap();
+        assert_eq!(parsed_sec.stream_passcode, "ABCD-1234");
+        assert_eq!(parsed_sec.turn_secret, "secret");
+        assert!(parsed_sec.cloudflare_tunnel_token.is_empty());
     }
 }

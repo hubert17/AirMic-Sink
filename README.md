@@ -18,6 +18,7 @@ When working remotely across international boundaries—often bound to unpredict
 ### Project Pillars
 
 * **Zero-Overhead Native Plumbing:** Pure **Rust** audio/WebRTC engine paired with a **Tauri v2** desktop console and an ultra-lightweight **Vue 3** frontend embedded directly via `rust-embed` (~64 KB gzipped, zero external server binary or container needed).
+* **Zero-Setup Managed `cloudflared` Sidecar:** Built directly into AirMic-Sink—paste any Cloudflare Zero Trust dashboard command/token (**Built-in Token**) or click once for an instant zero-account **`*.trycloudflare.com`** tunnel (**Quick Tunnel**), complete with SHA-256 verified auto-downloads, automatic update checks, live URL/QR console banner, and **External** OrbStack/Docker compatibility.
 * **Direct Hardware Injection:** Feeds CoreAudio HAL at **128-frame (~2.67 ms)** quantum on macOS Apple Silicon (`os_workgroup_t` / `QOS_CLASS_USER_INTERACTIVE` + App Nap suppression) and **Windows 11 (`x64` & `ARM64`) WASAPI Exclusive Event-Driven / `IAudioClient3` Low-Latency Shared** with MMCSS `"Pro Audio"` thread priority, `1 ms` multimedia timer resolution, and driverless **WASAPI Loopback** 2-way return audio.
 * **Resilient Network Traversal:** Built specifically to survive aggressive hospitality firewalls via direct P2P WebRTC UDP, **Cloudflare Tunnel (`cloudflared`)** hardening, seamless **ICE Restart**, and optional **Cloudflare Realtime TURN** credential minting.
 * **Antigravity 2.0 Realization:** Fully realized and optimized using **Antigravity 2.0** principles to maintain deterministic memory behavior, zero-allocation audio callbacks, clean crate boundaries, and extreme resilience against jitter and packet loss.
@@ -37,8 +38,13 @@ Version 2 is organized as a modular Rust Cargo workspace + shared Vue 3 frontend
 │   ├── 📁 airmic-rtc/         # webrtc 0.21 PeerConnection engine, Opus FMTP tuning, ICE Restart & return capture
 │   └── 📁 airmic-server/      # Embedded Axum 0.8 HTTP/WS hub (rust-embed client, rate limiter, Cloudflare TURN)
 │
-├── 📁 src-tauri/              # Tauri v2 desktop shell (macOS + Windows 11), tray icon, global mute hotkey & config
+├── 📁 src-tauri/              # Tauri v2 desktop shell (macOS + Windows 11), managed cloudflared sidecar, tray & config
+│   └── 📁 src/
+│       ├── 📄 tunnel.rs       # Managed cloudflared sidecar (SHA-256 auto-fetch, /ready poller, Windows Job Object)
+│       └── 📄 ...             # Audio routing, config (.secrets.json 0600), logging & tray
 ├── 📁 src/                    # Full-dark-mode Vue 3 + Tailwind CSS v4 (Desktop Console + Embedded Mobile PWA)
+│   ├── 📁 components/desktop/ # TopBar, TunnelUrlBanner (Copy Link + QR), ServerPairingModal, DSP & Routing
+│   └── 📁 utils/tunnelToken.ts# Free-paste token extractor for macOS/Windows/Debian/RedHat/Docker commands
 ├── 📁 .github/workflows/      # Multi-platform release matrix (macOS DMG + Windows x64 MSI/NSIS + Windows ARM64 NSIS)
 ├── 📄 Cargo.toml              # Rust Edition 2024 workspace manifest
 └── 📄 package.json            # Vite 8 + Vue 3.5 + Vitest + Tauri v2 CLI
@@ -47,7 +53,7 @@ Version 2 is organized as a modular Rust Cargo workspace + shared Vue 3 frontend
 ### The Data Flow Pipeline
 
 ```text
- [ Phone Mic / Mobile PWA ] ──(WSS Auth + SDP/ICE via OrbStack cloudflared :8443)──> [ Embedded Axum Hub ]
+ [ Phone Mic / Mobile PWA ] ──(WSS Auth + SDP/ICE via Built-in or External cloudflared :8443)──> [ Embedded Axum Hub ]
              │                                                                                │
              └────────────(P2P WebRTC UDP / Opus + Optional Cloudflare TURN)──────────────────▼
                                                                                      [ airmic-rtc Engine ]
@@ -89,7 +95,13 @@ To preserve deterministic real-time communication across unpredictable networks,
 | **Smooth 5 ms Cosine Mute Ramp** | `0 ms` overhead | Negligible | Clickless muting via UI or global **`⌘⇧M`** hotkey |
 
 ### 4. Embedded Server, Network Traversal & Cloudflare Tunnel Hardening
-* **Zero-Hop Signaling Channel:** Embedded **Axum 0.8** HTTP + WebSocket hub bridged directly in-process to `airmic-rtc`—listening on **`127.0.0.1:8443`** by default (reached from **OrbStack** `cloudflared` via `http://host.docker.internal:8443`), with an optional **`Bind 0.0.0.0`** toggle and **startup port-conflict detection**.
+* **Zero-Hop Signaling Channel:** Embedded **Axum 0.8** HTTP + WebSocket hub bridged directly in-process to `airmic-rtc`—listening on **`127.0.0.1:8443`** by default (reached by AirMic's built-in `cloudflared` sidecar via `http://127.0.0.1:8443` or from **OrbStack / Docker** via `http://host.docker.internal:8443`), with an optional **`Bind 0.0.0.0`** toggle and **startup port-conflict detection**.
+* **Built-in Managed `cloudflared` Sidecar (3 Modes):**
+  * **Built-in Token:** Paste any Cloudflare Zero Trust command (macOS `brew install ... && sudo cloudflared service install ...`, Windows `cloudflared.exe service install ...`, multi-line Debian/Red Hat scripts, Docker `--token`, or a raw token)—AirMic extracts the token automatically, stores it in `.secrets.json` (`0600` on Unix), and passes it strictly via `TUNNEL_TOKEN` env var (never CLI args). Parses remote ingress config to auto-detect your `https://` hostname and warn if ingress still points to `host.docker.internal` or a mismatched port.
+  * **Quick Tunnel:** 1-click zero-account **`https://*.trycloudflare.com`** tunnel for instant ad-hoc pairing.
+  * **External:** Full support for OrbStack / Docker (`http://host.docker.internal:8443`) or a system `cloudflared` service.
+* **Verified Auto-Download, Live Readiness & Strict Firewall Mode:** Downloads official `cloudflared` binaries on demand into AirMic's app-support `bin/` directory with mandatory **SHA-256 verification**, automatically checks GitHub for newer releases (cached 15 minutes) whenever **Pair / Tunnel** is opened, polls `--metrics 127.0.0.1:<port>/ready` for live connection badges, exposes **`Auto / HTTP/2 (TCP 443) / QUIC (UDP 7844)`** transport selection for restrictive hotel/corporate Wi-Fi, and terminates cleanly on exit (using `SIGINT` on Unix and `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Objects on Windows).
+* **Live Console URL & QR Banner:** Surfaces the active Quick Tunnel or Built-in public URL directly below the header with **Copy Link** (copying the full `#key=` magic link) and **Show QR** (auto-supplying the passcode on launch in the mobile PWA).
 * **Cloudflare Tunnel Resilience:** Sends **25-second WebSocket Ping keepalives** to beat Cloudflare's 100-second idle timeout, sets `Cache-Control: no-store` / `X-Accel-Buffering: no`, exposes `/healthz`, and extracts `CF-Connecting-IP` / `X-Forwarded-For` for per-client brute-force rate limiting.
 * **Hash-Fragment Security & Single-Phone Arbitration:** Authenticates via constant-time `XXXX-XXXX` passcode on the first WebSocket frame (`subtle`), pairs phones via QR **`/#key=XXXX-XXXX`** links (keeping the secret out of server & Cloudflare access logs), and cleanly notifies/replaces an older phone session (`Replaced`).
 * **Transport Layer & Seamless ICE Restart:** Uses free STUN (`stun.cloudflare.com:3478` & `stun.l.google.com:19302`) for direct peer-to-peer UDP, with optional **Cloudflare Realtime TURN** (server-side credential minting so API tokens stay on the Mac) or **Custom Coturn**, plus automatic **ICE Restart** during Wi-Fi ↔ 5G handoffs without tearing down CoreAudio.
@@ -112,7 +124,7 @@ To preserve deterministic real-time communication across unpredictable networks,
 
 ## 📦 Download & Install (macOS Apple Silicon)
 
-1. Download **`AirMic_2.0.0_aarch64.dmg`** from [GitHub Releases](https://github.com/hubert17/AirMic-Sink/releases), open it, and drag **AirMic.app** into your **`/Applications`** folder.
+1. Download **`AirMic_2.1.0_aarch64.dmg`** from [GitHub Releases](https://github.com/hubert17/AirMic-Sink/releases), open it, and drag **AirMic.app** into your **`/Applications`** folder.
 
 > [!IMPORTANT]
 > **macOS Gatekeeper Notice (Required Once Before First Launch)**
@@ -127,14 +139,14 @@ To preserve deterministic real-time communication across unpredictable networks,
 2. **One-Click Virtual Audio Driver Setup (`BlackHole 2ch`):**
    Launch **AirMic.app**. If **BlackHole 2ch** is missing, click **Install BlackHole 2ch** in the setup banner (or install manually via `brew install --cask blackhole-2ch`), then click **Rescan**.
 3. **Wire Your Cloudflare Tunnel (`cloudflared`):**
-   * **OrbStack / Docker `cloudflared` (Recommended):** point your public hostname ingress to **`http://host.docker.internal:8443`** *(enable `Bind 0.0.0.0` in **Pair / Tunnel** if your container network bridge does not forward loopback)*.
-   * **Native macOS `cloudflared`:** point ingress to **`http://127.0.0.1:8443`**.
-   * Paste your public **`https://...`** tunnel URL in **Pair / Tunnel** → **Save & Apply**.
+   * **Built-in Token (Easiest Persistent URL):** Open **Pair / Tunnel** → **Built-in Token**, paste any Cloudflare Zero Trust install/run command or raw token, and click **Start Tunnel** (AirMic auto-downloads & verifies `cloudflared` on first run; point your Cloudflare Zero Trust Public Hostname ingress to **`http://127.0.0.1:8443`**).
+   * **Quick Tunnel (Zero Account):** Open **Pair / Tunnel** → **Quick Tunnel** → **Start Quick Tunnel** for an instant temporary `https://*.trycloudflare.com` URL.
+   * **External (OrbStack / Docker `cloudflared`):** Point your public hostname ingress to **`http://host.docker.internal:8443`** *(enable `Bind 0.0.0.0` in **Pair / Tunnel** if your container network bridge does not forward loopback)* and paste your public **`https://...`** tunnel URL → **Save & Apply**.
 4. **Verify Sink & Configure Teams / Zoom:**
    * Click **440 Hz Sink Test** in `AirMic.app`, open Teams/Zoom → Audio Settings → select **BlackHole 2ch** as **Microphone**, and confirm a clean test tone before turning the test off.
    * *(Optional 2-way return audio)* Select a second virtual bus (e.g., **VB-Cable** or **BlackHole 16ch**) under **Return Audio Capture**, and select that same device as **Speaker** in Teams/Zoom.
 5. **Pair Your Phone:**
-   Open **Pair / Tunnel** and scan the QR code with your phone (or open your tunnel URL and enter the 8-character passcode), then tap **Start Audio Stream**.
+   Use **Copy Link** or **Show QR** right on the live tunnel banner below the header (or open **Pair / Tunnel**) to scan the QR code on your phone—your passcode auto-fills from the `#key=` fragment—then tap **Start Audio Stream**.
 
 ---
 
@@ -146,14 +158,13 @@ To preserve deterministic real-time communication across unpredictable networks,
 2. **Install Virtual Mic Driver (`VB-Audio Virtual Cable`):**
    Download **VB-Cable** from [`https://vb-audio.com/Cable/`](https://vb-audio.com/Cable/) (or click **Download VB-Cable** in AirMic's setup banner), extract the ZIP, and run **`VBCABLE_Setup_x64.exe`** (or **`VBCABLE_Setup.exe`**) **as Administrator**, then click **Rescan**.
 3. **Wire Your Cloudflare Tunnel (`cloudflared`):**
-   * **Native Windows `cloudflared`:** point ingress to **`http://127.0.0.1:8443`**.
-   * **Docker Desktop `cloudflared`:** point ingress to **`http://host.docker.internal:8443`**.
-   * Paste your public **`https://...`** tunnel URL in **Pair / Tunnel** → **Save & Apply**.
+   * **Built-in Token or Quick Tunnel (Recommended):** Open **Pair / Tunnel**, pick **Built-in Token** (paste any Cloudflare install/run command or token, with Zero Trust ingress pointed to **`http://127.0.0.1:8443`**) or **Quick Tunnel** (`*.trycloudflare.com`), and click **Start Tunnel**—AirMic automatically downloads, SHA-256 verifies, and manages `cloudflared.exe` as a hidden sidecar.
+   * **External `cloudflared`:** Point native `cloudflared` to **`http://127.0.0.1:8443`** (or Docker Desktop to **`http://host.docker.internal:8443`**), paste your public **`https://...`** URL in **Pair / Tunnel** → **Save & Apply**.
 4. **Verify Sink & Configure Teams / Zoom / Discord:**
    * Click **440 Hz Sink Test** in `AirMic`, open Teams/Zoom → Audio Settings → select **`CABLE Output (VB-Audio Virtual Cable)`** as **Microphone**, and confirm a clean test tone before turning the test off.
    * *(Optional driverless 2-way return audio)* Under **Return Audio Capture** in AirMic, select **`Default System Output (WASAPI Loopback)`**—Windows captures speaker audio directly without needing a second virtual cable.
 5. **Pair Your Phone:**
-   Open **Pair / Tunnel**, scan the QR code on your phone, and tap **Start Audio Stream** (`Ctrl+Alt+M` toggles global mute).
+   Click **Show QR** or **Copy Link** on the live tunnel banner (or open **Pair / Tunnel**), scan the QR code on your phone, and tap **Start Audio Stream** (`Ctrl+Alt+M` toggles global mute).
 
 ---
 
