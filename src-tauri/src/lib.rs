@@ -632,10 +632,20 @@ async fn install_virtual_driver(
     rescan_virtual_devices(state).await
 }
 
+const CLOUDFLARE_TURN_DASHBOARD_URL: &str =
+    "https://dash.cloudflare.com/?to=/:account/realtime/turn/overview";
+
 #[tauri::command]
 fn open_driver_download(app: AppHandle) -> Result<(), String> {
     app.opener()
         .open_url(virtual_driver_download_url(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_cloudflare_turn_dashboard(app: AppHandle) -> Result<(), String> {
+    app.opener()
+        .open_url(CLOUDFLARE_TURN_DASHBOARD_URL, None::<&str>)
         .map_err(|e| e.to_string())
 }
 
@@ -1181,6 +1191,7 @@ pub fn run() {
             set_audio_routing,
             install_virtual_driver,
             open_driver_download,
+            open_cloudflare_turn_dashboard,
             install_blackhole,
             open_blackhole_download,
             set_mute,

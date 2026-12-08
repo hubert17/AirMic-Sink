@@ -124,7 +124,7 @@ To preserve deterministic real-time communication across unpredictable networks,
 
 ## 📦 Download & Install (macOS Apple Silicon)
 
-1. Download **`AirMic_2.1.0_aarch64.dmg`** from [GitHub Releases](https://github.com/hubert17/AirMic-Sink/releases), open it, and drag **AirMic.app** into your **`/Applications`** folder.
+1. Download **`AirMic_2.1.1_aarch64.dmg`** from [GitHub Releases](https://github.com/hubert17/AirMic-Sink/releases), open it, and drag **AirMic.app** into your **`/Applications`** folder.
 
 > [!IMPORTANT]
 > **macOS Gatekeeper Notice (Required Once Before First Launch)**
@@ -165,6 +165,18 @@ To preserve deterministic real-time communication across unpredictable networks,
    * *(Optional driverless 2-way return audio)* Under **Return Audio Capture** in AirMic, select **`Default System Output (WASAPI Loopback)`**—Windows captures speaker audio directly without needing a second virtual cable.
 5. **Pair Your Phone:**
    Click **Show QR** or **Copy Link** on the live tunnel banner (or open **Pair / Tunnel**), scan the QR code on your phone, and tap **Start Audio Stream** (`Ctrl+Alt+M` toggles global mute).
+
+### Optional: Cloudflare Realtime TURN Setup (Same-Wi-Fi & Strict Hotel Firewalls)
+
+Direct peer-to-peer UDP via STUN works on most remote networks with zero relay. Enable **Cloudflare Realtime TURN** (**1,000 GB/month free**; ~45,000 hours of 48 kbps voice) if you want automatic fallback for **home Wi-Fi routers without NAT loopback** (same-LAN phone + host) or **strict hotel/corporate firewalls** that use Symmetric NAT or block UDP. Direct P2P is still preferred automatically whenever a direct path succeeds.
+
+1. Open the [Cloudflare Dashboard](https://dash.cloudflare.com/?to=/:account/realtime/turn/overview) and select your account.
+2. Go to **Build → Realtime → TURN Server** *(if prompted, activate Realtime billing once — the first 1,000 GB/month is free)*.
+3. Click **Create**, name your TURN Server app (e.g., `AirMic`), and confirm.
+4. In AirMic's **TURN Traversal Fallback** card, check **Enable TURN Relay Fallback**, select **Cloudflare Realtime TURN**, paste your **TURN Token ID** and **API Token**, and click **Save TURN Config**.
+
+> [!NOTE]
+> Cloudflare only displays the **API Token** once at creation. If you lose it later, delete the TURN Server app in **Build → Realtime → TURN Server** and create a new one.
 
 ---
 

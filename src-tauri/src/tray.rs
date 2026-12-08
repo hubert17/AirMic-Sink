@@ -44,13 +44,24 @@ pub fn setup_tray<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         ],
     )?;
 
-    let icon = app
-        .default_window_icon()
-        .cloned()
-        .ok_or_else(|| tauri::Error::AssetNotFound("default window icon".to_string()))?;
+    #[cfg(target_os = "macos")]
+    let builder = {
+        let tray_icon = tauri::include_image!("./icons/tray-template.png");
+        TrayIconBuilder::with_id(TRAY_ID)
+            .icon_templated(tray_icon)
+            .autosave_name("com.airmic.sink.tray")
+    };
 
-    let builder = TrayIconBuilder::with_id(TRAY_ID)
-        .icon(icon)
+    #[cfg(not(target_os = "macos"))]
+    let builder = {
+        let icon = app
+            .default_window_icon()
+            .cloned()
+            .ok_or_else(|| tauri::Error::AssetNotFound("default window icon".to_string()))?;
+        TrayIconBuilder::with_id(TRAY_ID).icon(icon)
+    };
+
+    let builder = builder
         .menu(&menu)
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .tooltip("AirMic-Sink")

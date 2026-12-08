@@ -6,5 +6,7 @@
     <string>AirMic accesses virtual audio input buses when routing meeting speaker audio back to your remote client.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>AirMic captures system or meeting application audio when bidirectional audio routing is enabled.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>AirMic uses your local network to establish direct ultra-low-latency WebRTC audio connections with devices on the same Wi-Fi.</string>
 </dict>
 </plist>

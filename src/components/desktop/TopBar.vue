@@ -4,7 +4,7 @@ import { Power, QrCode, Radio } from '@lucide/vue';
 import { useDesktopStore } from '@/stores/desktopStore';
 
 const store = useDesktopStore();
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.1.0';
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.1.1';
 
 const tunnelIndicator = computed(() => {
   const mode = store.state?.config.tunnelMode ?? 'external';

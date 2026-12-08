@@ -39,3 +39,16 @@ dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
 }
+
+[popover].airmic-anchored-popover {
+  margin: auto;
+}
+
+@supports (position-area: block-end) {
+  [popover].airmic-anchored-popover {
+    inset: auto;
+    margin: 0.5rem 0 0 0;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}

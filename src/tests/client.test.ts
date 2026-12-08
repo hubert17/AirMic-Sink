@@ -7,6 +7,15 @@ import {
   rewriteSdpOpusFmtp,
 } from '../composables/useWebRtcClient';
 import { extractCloudflareTunnelToken } from '../utils/tunnelToken';
+import {
+  clearSavedPasscode,
+  PASSCODE_STORAGE_KEY,
+  PRESET_STORAGE_KEY,
+  readSavedPasscode,
+  readSavedPreset,
+  savePasscode,
+  savePreset,
+} from '../utils/mobileStorage';
 
 describe('Mobile WebRTC Client helpers', () => {
   it('extracts passcode from #key= hash fragment cleanly', () => {
@@ -122,5 +131,86 @@ describe('Cloudflare Tunnel token extractor', () => {
     });
     expect(extractCloudflareTunnelToken('brew install cloudflared')).toBeNull();
     expect(extractCloudflareTunnelToken('short')).toBeNull();
+  });
+});
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+  };
+}
+
+describe('Mobile localStorage persistence helpers', () => {
+  it('saves, trims, reads, and clears passcode cleanly', () => {
+    const storage = createMemoryStorage();
+    expect(readSavedPasscode(storage)).toBeNull();
+
+    savePasscode('  ABCD-2345  ', storage);
+    expect(storage.getItem(PASSCODE_STORAGE_KEY)).toBe('ABCD-2345');
+    expect(readSavedPasscode(storage)).toBe('ABCD-2345');
+
+    clearSavedPasscode(storage);
+    expect(readSavedPasscode(storage)).toBeNull();
+
+    savePasscode('   ', storage);
+    expect(readSavedPasscode(storage)).toBeNull();
+  });
+
+  it('saves and validates AudioPreset values', () => {
+    const storage = createMemoryStorage();
+    expect(readSavedPreset(storage)).toBeNull();
+
+    savePreset('travelResilient', storage);
+    expect(storage.getItem(PRESET_STORAGE_KEY)).toBe('travelResilient');
+    expect(readSavedPreset(storage)).toBe('travelResilient');
+
+    storage.setItem(PRESET_STORAGE_KEY, 'unknownPreset');
+    expect(readSavedPreset(storage)).toBeNull();
+  });
+
+  it('handles unavailable or throwing Storage gracefully', () => {
+    const throwingStorage: Storage = {
+      length: 0,
+      clear() {
+        throw new Error('blocked');
+      },
+      getItem() {
+        throw new Error('blocked');
+      },
+      key() {
+        return null;
+      },
+      removeItem() {
+        throw new Error('blocked');
+      },
+      setItem() {
+        throw new Error('blocked');
+      },
+    };
+
+    expect(() => savePasscode('ABCD-2345', throwingStorage)).not.toThrow();
+    expect(readSavedPasscode(throwingStorage)).toBeNull();
+    expect(() => clearSavedPasscode(throwingStorage)).not.toThrow();
+    expect(() => savePreset('studioVoice', throwingStorage)).not.toThrow();
+    expect(readSavedPreset(throwingStorage)).toBeNull();
+    expect(readSavedPasscode(null)).toBeNull();
   });
 });

@@ -6,6 +6,13 @@ import {
 } from '@/composables/useWebRtcClient';
 import { useMobileKeepAlive } from '@/composables/useMobileKeepAlive';
 import type { AudioInputDevice, AudioPreset, ReceiverTelemetrySnapshot } from '@/types/airmic';
+import {
+  clearSavedPasscode,
+  readSavedPasscode,
+  readSavedPreset,
+  savePasscode,
+  savePreset,
+} from '@/utils/mobileStorage';
 
 export const useMobileStore = defineStore('mobile', () => {
   const passcode = ref('');
@@ -65,9 +72,18 @@ export const useMobileStore = defineStore('mobile', () => {
   async function init() {
     if (initialized) return;
     initialized = true;
+    const savedPreset = readSavedPreset();
+    if (savedPreset) {
+      preset.value = savedPreset;
+    }
     const fromHash = extractAndScrubPasscodeHash();
     if (fromHash) {
       passcode.value = fromHash;
+    } else {
+      const savedPasscode = readSavedPasscode();
+      if (savedPasscode) {
+        passcode.value = savedPasscode;
+      }
     }
     await loadDevices(false);
     if (navigator.mediaDevices?.addEventListener) {
@@ -96,10 +112,21 @@ export const useMobileStore = defineStore('mobile', () => {
     }
   }
 
+  function setPreset(next: AudioPreset) {
+    preset.value = next;
+    savePreset(next);
+  }
+
+  function clearPasscode() {
+    passcode.value = '';
+    clearSavedPasscode();
+  }
+
   async function startStream(testMode = false) {
     if (isStarting || isStreaming.value) return;
     errorMsg.value = null;
-    if (!passcode.value.trim()) {
+    const trimmedPasscode = passcode.value.trim();
+    if (!trimmedPasscode) {
       errorMsg.value = 'Enter the Stream Passcode shown on your desktop.';
       return;
     }
@@ -111,14 +138,19 @@ export const useMobileStore = defineStore('mobile', () => {
     try {
       await keepAlive.start();
       await client.start(
-        passcode.value.trim(),
+        trimmedPasscode,
         selectedDeviceId.value || null,
         preset.value,
         testMode,
       );
+      savePasscode(trimmedPasscode);
       await loadDevices(false);
     } catch (err) {
-      errorMsg.value = err instanceof Error ? err.message : String(err);
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.toLowerCase().includes('invalid passcode')) {
+        clearSavedPasscode();
+      }
+      errorMsg.value = message;
       client.stop();
       await keepAlive.stop();
       isTestMode.value = false;
@@ -182,6 +214,8 @@ export const useMobileStore = defineStore('mobile', () => {
     init,
     dispose,
     loadDevices,
+    setPreset,
+    clearPasscode,
     startStream,
     stopStream,
     setMuted,

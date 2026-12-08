@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { AlertTriangle, Lock, Mic, Play, Radio, RefreshCw } from '@lucide/vue';
+import { ref } from 'vue';
+import { AlertTriangle, Lock, Mic, Play, Radio, RefreshCw, X } from '@lucide/vue';
 import { formatPasscodeInput } from '@/composables/useWebRtcClient';
 import { useMobileStore } from '@/stores/mobileStore';
 import type { AudioPreset } from '@/types/airmic';
 
 const store = useMobileStore();
+const passcodeInputRef = ref<HTMLInputElement | null>(null);
 
 function onPasscodeInput(ev: Event) {
   const el = ev.target as HTMLInputElement;
@@ -13,6 +15,11 @@ function onPasscodeInput(ev: Event) {
   if (el.value !== formatted) {
     el.value = formatted;
   }
+}
+
+function onClearPasscode() {
+  store.clearPasscode();
+  passcodeInputRef.value?.focus();
 }
 
 const PRESETS: Array<{ id: AudioPreset; title: string; subtitle: string }> = [
@@ -31,19 +38,32 @@ const PRESETS: Array<{ id: AudioPreset; title: string; subtitle: string }> = [
         <Lock class="h-3.5 w-3.5 text-violet-400" />
         <span>Stream Passcode</span>
       </span>
-      <input
-        :value="store.passcode"
-        type="text"
-        autocomplete="off"
-        autocapitalize="characters"
-        autocorrect="off"
-        spellcheck="false"
-        maxlength="9"
-        placeholder="XXXX-XXXX"
-        :disabled="store.isStreaming"
-        class="mt-1.5 w-full rounded-xl border border-white/10 bg-zinc-950 px-3.5 py-2.5 font-mono text-sm tracking-wider text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-violet-500 disabled:opacity-50"
-        @input="onPasscodeInput"
-      />
+      <div class="relative mt-1.5">
+        <input
+          ref="passcodeInputRef"
+          :value="store.passcode"
+          type="text"
+          autocomplete="off"
+          autocapitalize="characters"
+          autocorrect="off"
+          spellcheck="false"
+          maxlength="9"
+          placeholder="XXXX-XXXX"
+          :disabled="store.isStreaming"
+          class="w-full rounded-xl border border-white/10 bg-zinc-950 py-2.5 pl-3.5 pr-10 font-mono text-sm tracking-wider text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-violet-500 disabled:opacity-50"
+          @input="onPasscodeInput"
+        />
+        <button
+          v-if="store.passcode.length > 0 && !store.isStreaming"
+          type="button"
+          aria-label="Clear passcode"
+          title="Clear passcode"
+          class="absolute inset-y-0 right-1.5 my-auto inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 transition hover:bg-white/10 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-violet-400"
+          @click="onClearPasscode"
+        >
+          <X class="h-4 w-4" />
+        </button>
+      </div>
     </label>
 
     <!-- Microphone Device Picker -->
@@ -99,7 +119,7 @@ const PRESETS: Array<{ id: AudioPreset; title: string; subtitle: string }> = [
               ? 'border-violet-500/50 bg-violet-500/15 text-zinc-100'
               : 'border-white/8 bg-zinc-950/60 text-zinc-400 hover:bg-zinc-950'
           "
-          @click="store.preset = p.id"
+          @click="store.setPreset(p.id)"
         >
           <div class="text-xs font-semibold">{{ p.title }}</div>
           <div class="text-[10px] text-zinc-500">{{ p.subtitle }}</div>

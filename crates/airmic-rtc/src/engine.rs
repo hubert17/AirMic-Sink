@@ -772,7 +772,7 @@ async fn create_peer_session(args: OfferArgs<'_>) -> Result<ActivePeer> {
     let udp_addrs = if cfg!(test) {
         vec!["127.0.0.1:0".to_string()]
     } else {
-        vec!["0.0.0.0:0".to_string()]
+        select_udp_bind_addrs()
     };
     let pc: Arc<dyn PeerConnection> = Arc::new(
         PeerConnectionBuilder::new()
@@ -821,4 +821,91 @@ async fn create_peer_session(args: OfferArgs<'_>) -> Result<ActivePeer> {
         data_channel: data_channel_slot,
         impulse_tx: if has_upstream { Some(impulse_tx) } else { None },
     })
+}
+
+fn is_excluded_virtual_interface(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    const CROSS_PLATFORM_PREFIXES: &[&str] =
+        &["docker", "br-", "virbr", "veth", "vmnet", "vboxnet"];
+    if CROSS_PLATFORM_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
+        return true;
+    }
+    if cfg!(target_os = "macos") {
+        const MACOS_VIRTUAL_PREFIXES: &[&str] =
+            &["bridge", "vmenet", "awdl", "llw", "anpi", "ap"];
+        if MACOS_VIRTUAL_PREFIXES
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn select_udp_bind_addrs() -> Vec<String> {
+    let mut addrs = Vec::new();
+    match rtc::shared::ifaces::ifaces() {
+        Ok(interfaces) => {
+            for iface in interfaces {
+                if is_excluded_virtual_interface(&iface.name) {
+                    continue;
+                }
+                let Some(sock_addr) = iface.addr else {
+                    continue;
+                };
+                if let std::net::IpAddr::V4(v4) = sock_addr.ip()
+                    && !v4.is_loopback()
+                    && !v4.is_unspecified()
+                    && !v4.is_link_local()
+                {
+                    let candidate = format!("{v4}:0");
+                    if !addrs.contains(&candidate) {
+                        addrs.push(candidate);
+                    }
+                }
+            }
+        }
+        Err(err) => {
+            tracing::warn!("Failed enumerating local interfaces for WebRTC UDP bind: {err}");
+        }
+    }
+    if addrs.is_empty() {
+        addrs.push("0.0.0.0:0".to_string());
+    }
+    tracing::debug!("Selected WebRTC UDP bind addresses: {:?}", addrs);
+    addrs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_virtual_bridge_interfaces_but_keeps_real_and_vpn() {
+        assert!(!is_excluded_virtual_interface("en0"));
+        assert!(!is_excluded_virtual_interface("utun4"));
+        assert!(!is_excluded_virtual_interface("eth0"));
+        assert!(!is_excluded_virtual_interface("wlan0"));
+        assert!(!is_excluded_virtual_interface("tailscale0"));
+
+        assert!(is_excluded_virtual_interface("docker0"));
+        assert!(is_excluded_virtual_interface("br-1234abcd"));
+        assert!(is_excluded_virtual_interface("vmnet8"));
+        assert!(is_excluded_virtual_interface("veth123"));
+        assert!(is_excluded_virtual_interface("vboxnet0"));
+        assert!(is_excluded_virtual_interface("virbr0"));
+
+        if cfg!(target_os = "macos") {
+            assert!(is_excluded_virtual_interface("bridge103"));
+            assert!(is_excluded_virtual_interface("vmenet4"));
+            assert!(is_excluded_virtual_interface("awdl0"));
+            assert!(is_excluded_virtual_interface("llw0"));
+            assert!(is_excluded_virtual_interface("anpi0"));
+            assert!(is_excluded_virtual_interface("ap1"));
+        }
+    }
 }

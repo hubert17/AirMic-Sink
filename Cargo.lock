@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "airmic-audio"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "airmic-protocol",
  "anyhow",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "airmic-desktop"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "airmic-audio",
  "airmic-protocol",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "airmic-protocol"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "airmic-rtc"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "airmic-audio",
  "airmic-protocol",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "airmic-server"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "airmic-protocol",
  "anyhow",

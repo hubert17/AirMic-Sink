@@ -322,6 +322,23 @@ export const useDesktopStore = defineStore('desktop', () => {
     }
   }
 
+  async function openCloudflareTurnDashboard() {
+    errorMsg.value = null;
+    if (!isTauriRuntime()) {
+      window.open(
+        'https://dash.cloudflare.com/?to=/:account/realtime/turn/overview',
+        '_blank',
+        'noopener,noreferrer',
+      );
+      return;
+    }
+    try {
+      await tauriInvoke('open_cloudflare_turn_dashboard');
+    } catch (e) {
+      errorMsg.value = String(e);
+    }
+  }
+
   async function installBlackhole() {
     return installVirtualDriver();
   }
@@ -449,6 +466,7 @@ export const useDesktopStore = defineStore('desktop', () => {
     setRouting,
     installVirtualDriver,
     openDriverDownload,
+    openCloudflareTurnDashboard,
     installBlackhole,
     openBlackholeDownload,
     setMute,

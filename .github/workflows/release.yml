@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v2.1.0)'
+        description: 'Release tag name (e.g. v2.1.1)'
         required: false
-        default: 'v2.1.0'
+        default: 'v2.1.1'
 
 permissions:
   contents: write
@@ -30,7 +30,7 @@ jobs:
           if [[ "${{ github.ref }}" == refs/tags/* ]]; then
             echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
           else
-            echo "tag=${{ inputs.tag || 'v2.1.0' }}" >> "$GITHUB_OUTPUT"
+            echo "tag=${{ inputs.tag || 'v2.1.1' }}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Ensure GitHub Release exists before parallel uploads
@@ -146,9 +146,10 @@ jobs:
             ---
 
             ### What's New
-            - **Built-in Managed `cloudflared` Sidecar (3 Modes):** Run **Built-in Token** (paste any Cloudflare Zero Trust command or token—AirMic extracts it automatically, stores it with `0600` perms, and injects `TUNNEL_TOKEN` via env var), **Quick Tunnel** (1-click zero-account `*.trycloudflare.com`), or **External** (OrbStack/Docker/CLI).
-            - **SHA-256 Verified Auto-Download & Update Checks:** AirMic downloads official `cloudflared` releases on demand, verifies SHA-256 checksums, checks for newer versions automatically when **Pair / Tunnel** is viewed, and cleans up cleanly on exit (including Windows Job Object).
-            - **Live Tunnel URL & QR Banner:** Active tunnel URLs appear right below the header with **Copy Link** (including `#key=` auto-passcode) and **Show QR**.
+            - **Monochrome macOS Menu Bar Template Icon:** Native transparent monochrome AirMic glyph (`icon_templated`) with `.autosave_name` support that adapts automatically to light/dark menu bars.
+            - **macOS Local Network & WebRTC Interface Hardening:** Added `NSLocalNetworkUsageDescription`, automatic ad-hoc bundle signing (`signingIdentity: "-"`), and virtual VM/container bridge filtering (`bridge*`, `vmenet*`, `docker*`, etc.) for cleaner ICE binding.
+            - **Cloudflare Realtime TURN Setup Guide:** Aligned TURN UI labels (`TURN Token ID` / `API Token`), added an in-app `(i)` popover guide with direct Cloudflare Dashboard launcher, and documented TURN setup in `README.md`.
+            - **Mobile Web UI Passcode & Preset Persistence:** Retains verified stream passcode and selected Audio Mode in `localStorage` across page reloads, with an inline `X` clear button inside the passcode field.
 
             ### macOS Apple Silicon Setup
             - **Requirements:** macOS 12.0+ (`arm64`) + **BlackHole 2ch** (1-click install via Homebrew inside the app, or `brew install --cask blackhole-2ch`).

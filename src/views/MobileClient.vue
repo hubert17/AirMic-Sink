@@ -8,7 +8,7 @@ import TelemetryStrip from '@/components/mobile/TelemetryStrip.vue';
 import { useMobileStore } from '@/stores/mobileStore';
 
 const store = useMobileStore();
-const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.1.0';
+const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.1.1';
 
 const onPageHide = () => {
   store.dispose();
