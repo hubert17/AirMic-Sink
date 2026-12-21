@@ -65,6 +65,8 @@ struct ActivePeer {
     stop_tx: watch::Sender<bool>,
     data_channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
     impulse_tx: Option<mpsc::UnboundedSender<()>>,
+    negotiated_pt: Arc<std::sync::atomic::AtomicU8>,
+    sender: Option<Arc<dyn webrtc::rtp_transceiver::RtpSender>>,
 }
 
 impl ActivePeer {
@@ -211,7 +213,15 @@ impl ReceiverEngineHandle {
                                     if let Some(p) = playout.lock().as_ref() {
                                         p.set_preset(preset);
                                     }
-                                    match handle_ice_restart(&peer.pc, &sdp, preset).await {
+                                    match handle_ice_restart(
+                                        &peer.pc,
+                                        &sdp,
+                                        preset,
+                                        &peer.negotiated_pt,
+                                        peer.sender.as_ref(),
+                                    )
+                                    .await
+                                    {
                                         Ok(answer_sdp) => {
                                             bridge.send_to_mobile(ServerToClientMessage::Answer { sdp: answer_sdp });
                                             tracing::info!("Completed seamless ICE Restart ({})", preset.label());
@@ -648,12 +658,23 @@ async fn handle_ice_restart(
     pc: &Arc<dyn PeerConnection>,
     offer_sdp: &str,
     preset: AudioPreset,
+    negotiated_pt: &Arc<std::sync::atomic::AtomicU8>,
+    sender: Option<&Arc<dyn webrtc::rtp_transceiver::RtpSender>>,
 ) -> Result<String> {
     let remote = RTCSessionDescription::offer(offer_sdp.to_string())?;
     pc.set_remote_description(remote).await?;
     let answer = pc.create_answer(None).await?;
     let tuned_sdp = force_sdp_opus_fmtp(&answer.sdp, preset);
+    if let Some(pt) = extract_opus_payload_type(&tuned_sdp) {
+        negotiated_pt.store(pt, Ordering::Release);
+    }
     pc.set_local_description(answer).await?;
+    if let Some(sender) = sender
+        && let Ok(params) = sender.get_parameters().await
+        && let Some(codec) = params.rtp_parameters.codecs.first()
+    {
+        negotiated_pt.store(codec.payload_type, Ordering::Release);
+    }
     Ok(tuned_sdp)
 }
 
@@ -803,7 +824,7 @@ async fn create_peer_session(args: OfferArgs<'_>) -> Result<ActivePeer> {
     }
     pc.set_local_description(answer).await?;
 
-    if let Some(sender) = sender_opt
+    if let Some(ref sender) = sender_opt
         && let Ok(params) = sender.get_parameters().await
         && let Some(codec) = params.rtp_parameters.codecs.first()
     {
@@ -820,6 +841,8 @@ async fn create_peer_session(args: OfferArgs<'_>) -> Result<ActivePeer> {
         stop_tx,
         data_channel: data_channel_slot,
         impulse_tx: if has_upstream { Some(impulse_tx) } else { None },
+        negotiated_pt,
+        sender: sender_opt,
     })
 }
 

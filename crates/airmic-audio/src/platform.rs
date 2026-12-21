@@ -1,6 +1,6 @@
 use crate::{
-    AudioRuntimeControls, AudioSink, AudioSource, DriverSetupStatus, RoutingSelection,
-    VirtualAudioDevice,
+    AudioInputPermissionStatus, AudioRuntimeControls, AudioSink, AudioSource, DriverSetupStatus,
+    RoutingSelection, VirtualAudioDevice,
 };
 use anyhow::Result;
 use std::ffi::c_void;
@@ -9,10 +9,18 @@ use std::sync::Arc;
 #[cfg(target_os = "macos")]
 mod imp {
     use super::*;
-    use crate::macos::{coreaudio, driver_setup, qos};
+    use crate::macos::{coreaudio, driver_setup, permissions, qos};
 
     pub use coreaudio::DeviceChangeWatcher;
     pub use qos::{AudioThreadQosGuard, LatencyActivityGuard};
+
+    pub fn audio_input_permission_status() -> AudioInputPermissionStatus {
+        permissions::audio_input_permission_status()
+    }
+
+    pub fn request_audio_input_permission() -> AudioInputPermissionStatus {
+        permissions::request_audio_input_permission()
+    }
 
     pub fn create_virtual_sink(controls: Arc<AudioRuntimeControls>) -> Box<dyn AudioSink> {
         Box::new(coreaudio::CoreAudioVirtualSink::new(controls))
@@ -64,6 +72,14 @@ mod imp {
 
     pub use qos::{AudioThreadQosGuard, LatencyActivityGuard};
     pub use wasapi::DeviceChangeWatcher;
+
+    pub fn audio_input_permission_status() -> AudioInputPermissionStatus {
+        AudioInputPermissionStatus::Authorized
+    }
+
+    pub fn request_audio_input_permission() -> AudioInputPermissionStatus {
+        AudioInputPermissionStatus::Authorized
+    }
 
     pub fn create_virtual_sink(controls: Arc<AudioRuntimeControls>) -> Box<dyn AudioSink> {
         Box::new(wasapi::WasapiVirtualSink::new(controls))
@@ -142,6 +158,14 @@ mod imp {
         unreachable!("Unsupported platform audio sink")
     }
 
+    pub fn audio_input_permission_status() -> AudioInputPermissionStatus {
+        AudioInputPermissionStatus::Authorized
+    }
+
+    pub fn request_audio_input_permission() -> AudioInputPermissionStatus {
+        AudioInputPermissionStatus::Authorized
+    }
+
     pub fn create_virtual_source(_controls: Arc<AudioRuntimeControls>) -> Box<dyn AudioSource> {
         unreachable!("Unsupported platform audio source")
     }
@@ -197,10 +221,11 @@ mod imp {
 }
 
 pub use imp::{
-    AudioThreadQosGuard, DeviceChangeWatcher, LatencyActivityGuard, check_driver_setup_status,
-    check_driver_setup_status_from_devices, create_virtual_sink, create_virtual_source,
-    enumerate_virtual_devices, install_virtual_driver, sanitize_routing_selection,
-    select_default_routing, virtual_driver_download_url,
+    AudioThreadQosGuard, DeviceChangeWatcher, LatencyActivityGuard, audio_input_permission_status,
+    check_driver_setup_status, check_driver_setup_status_from_devices, create_virtual_sink,
+    create_virtual_source, enumerate_virtual_devices, install_virtual_driver,
+    request_audio_input_permission, sanitize_routing_selection, select_default_routing,
+    virtual_driver_download_url,
 };
 
 pub fn missing_virtual_sink_message() -> &'static str {

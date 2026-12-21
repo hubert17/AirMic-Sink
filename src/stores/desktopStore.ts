@@ -301,6 +301,24 @@ export const useDesktopStore = defineStore('desktop', () => {
     }
   }
 
+  async function requestMicPermission() {
+    errorMsg.value = null;
+    try {
+      state.value = await tauriInvoke<AppStateSnapshot>('request_mic_permission');
+    } catch (e) {
+      errorMsg.value = String(e);
+    }
+  }
+
+  async function openMicPrivacySettings() {
+    errorMsg.value = null;
+    try {
+      await tauriInvoke('open_mic_privacy_settings');
+    } catch (e) {
+      errorMsg.value = String(e);
+    }
+  }
+
   async function installVirtualDriver() {
     errorMsg.value = null;
     busyAction.value = true;
@@ -464,6 +482,8 @@ export const useDesktopStore = defineStore('desktop', () => {
     setCustomPasscode,
     rescanDevices,
     setRouting,
+    requestMicPermission,
+    openMicPrivacySettings,
     installVirtualDriver,
     openDriverDownload,
     openCloudflareTurnDashboard,

@@ -67,6 +67,7 @@ pub fn spawn_upstream_worker(cfg: OutgoingAudioConfig) {
         let cached_impulse = encode_latency_impulse(preset).ok();
         let impulse_dur = Duration::from_millis(preset.spec().ptime_ms as u64);
         let mut impulse_open = true;
+        let mut first_sent = true;
 
         loop {
             tokio::select! {
@@ -86,12 +87,14 @@ pub fn spawn_upstream_worker(cfg: OutgoingAudioConfig) {
                                     ..Sample::new(Instant::now())
                                 };
                                 let pt = payload_type.load(Ordering::Acquire);
-                                if local_track
+                                if let Err(err) = local_track
                                     .sample_writer(ssrc, pt)
                                     .write_sample(&sample)
                                     .await
-                                    .is_err()
                                 {
+                                    tracing::warn!(
+                                        "Upstream WebRTC write_sample failed for latency impulse (ssrc={ssrc}, pt={pt}): {err}"
+                                    );
                                     break;
                                 }
                             }
@@ -105,19 +108,28 @@ pub fn spawn_upstream_worker(cfg: OutgoingAudioConfig) {
                     let Some((data, duration)) = maybe_pkt else {
                         break;
                     };
+                    let pkt_len = data.len();
                     let sample = Sample {
                         data,
                         duration,
                         ..Sample::new(Instant::now())
                     };
                     let pt = payload_type.load(Ordering::Acquire);
-                    if local_track
+                    if let Err(err) = local_track
                         .sample_writer(ssrc, pt)
                         .write_sample(&sample)
                         .await
-                        .is_err()
                     {
+                        tracing::warn!(
+                            "Upstream WebRTC write_sample failed (ssrc={ssrc}, pt={pt}): {err}"
+                        );
                         break;
+                    }
+                    if first_sent {
+                        first_sent = false;
+                        tracing::info!(
+                            "First outgoing return-audio Opus RTP packet sent (ssrc={ssrc}, pt={pt}, bytes={pkt_len})."
+                        );
                     }
                 }
             }
@@ -166,6 +178,8 @@ pub fn spawn_upstream_worker(cfg: OutgoingAudioConfig) {
             let mut opus_out = vec![0_u8; 1275];
 
             let loopback = Arc::new(Mutex::new(LoopbackRecorder::new()));
+            let mut logged_live_audio = false;
+            let mut logged_encode_err = false;
 
             while stop_rx.has_changed().is_ok() && !*stop_rx.borrow() {
                 let n = source.read_stereo_f32(&mut stereo_read);
@@ -175,6 +189,17 @@ pub fn spawn_upstream_worker(cfg: OutgoingAudioConfig) {
                 }
 
                 resampler.process(&stereo_read[..n], &mut converted);
+
+                if !is_test_mode && !logged_live_audio {
+                    let rms = compute_rms_f32(&converted);
+                    if rms > 0.001 {
+                        logged_live_audio = true;
+                        tracing::info!(
+                            "Upstream capture detected live return audio on '{}' (rms={rms:.4}).",
+                            source.device_name()
+                        );
+                    }
+                }
 
                 if is_test_mode {
                     let rms = compute_rms_f32(&converted);
@@ -284,16 +309,30 @@ pub fn spawn_upstream_worker(cfg: OutgoingAudioConfig) {
                     for slot in &mut pcm_frame {
                         *slot = pcm_queue.pop_front().unwrap_or(0.0);
                     }
-                    if let Ok(len) = encoder.encode_float(&pcm_frame, &mut opus_out)
-                        && len > 0
-                    {
-                        let bytes = Bytes::copy_from_slice(&opus_out[..len]);
-                        if let Err(mpsc::error::TrySendError::Closed(_)) =
-                            opus_tx.try_send((bytes, Duration::from_millis(frame_ms)))
-                        {
-                            source.stop();
-                            controls.clear_outgoing_vu();
-                            return;
+                    match encoder.encode_float(&pcm_frame, &mut opus_out) {
+                        Ok(len) if len > 0 => {
+                            let bytes = Bytes::copy_from_slice(&opus_out[..len]);
+                            if let Err(mpsc::error::TrySendError::Closed(_)) =
+                                opus_tx.try_send((bytes, Duration::from_millis(frame_ms)))
+                            {
+                                tracing::warn!(
+                                    "Upstream Opus channel closed; stopping capture on '{}'.",
+                                    source.device_name()
+                                );
+                                source.stop();
+                                controls.clear_outgoing_vu();
+                                return;
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(err) => {
+                            if !logged_encode_err {
+                                logged_encode_err = true;
+                                tracing::warn!(
+                                    "Upstream Opus encode_float failed on '{}': {err}",
+                                    source.device_name()
+                                );
+                            }
                         }
                     }
                 }

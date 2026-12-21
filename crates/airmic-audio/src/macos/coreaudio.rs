@@ -922,6 +922,26 @@ impl AudioSource for CoreAudioVirtualSource {
     fn initialize(&mut self, target_device_uid: &str) -> Result<()> {
         self.cleanup_hal();
 
+        let perm = crate::macos::permissions::audio_input_permission_status();
+        let perm = match perm {
+            crate::AudioInputPermissionStatus::NotDetermined => {
+                tracing::info!(
+                    "macOS Microphone permission is NotDetermined; requesting access for virtual audio capture."
+                );
+                crate::macos::permissions::request_audio_input_permission()
+            }
+            other => other,
+        };
+        if matches!(
+            perm,
+            crate::AudioInputPermissionStatus::Denied
+                | crate::AudioInputPermissionStatus::Restricted
+        ) {
+            tracing::warn!(
+                "macOS Microphone permission is {perm:?}. CoreAudio input (including VB-Cable/BlackHole) will deliver silence until enabled in System Settings → Privacy & Security → Microphone."
+            );
+        }
+
         let virtual_devices = enumerate_virtual_devices();
         let target = virtual_devices
             .iter()
@@ -1384,5 +1404,74 @@ mod tests {
             Some("BlackHole2ch_UID"),
         );
         assert_eq!(sanitized.input_capture_uid, None);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_vbcable_coreaudio_loopback_roundtrip() {
+        let perm = crate::macos::permissions::audio_input_permission_status();
+        println!("macOS audio input permission status: {perm:?}");
+
+        let devices = enumerate_virtual_devices();
+        let vb = devices
+            .iter()
+            .find(|d| d.name.to_lowercase().contains("vb-cable"))
+            .expect("VB-Cable virtual audio device not found on this Mac");
+        println!("Using device: {} (uid={}, rate={} Hz)", vb.name, vb.uid, vb.sample_rate);
+
+        let controls = Arc::new(AudioRuntimeControls::new());
+        let mut sink = CoreAudioVirtualSink::new(controls.clone());
+        let mut source = CoreAudioVirtualSource::new(controls.clone());
+
+        sink.initialize(TARGET_SAMPLE_RATE, Some(&vb.uid))
+            .expect("init VB-Cable sink");
+        source.initialize(&vb.uid).expect("init VB-Cable source");
+
+        source.start().expect("start VB-Cable source");
+        sink.start().expect("start VB-Cable sink");
+
+        let mut phase = 0.0_f32;
+        let mut write_buf = vec![0.0_f32; 480 * 2];
+        let mut read_buf = vec![0.0_f32; 4096];
+        let mut peak_rms = 0.0_f32;
+        let mut total_read_samples = 0_usize;
+
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_millis(600) {
+            for f in 0..480 {
+                let s = 0.4 * phase.sin();
+                phase += std::f32::consts::TAU * 440.0 / TARGET_SAMPLE_RATE as f32;
+                if phase > std::f32::consts::TAU {
+                    phase -= std::f32::consts::TAU;
+                }
+                write_buf[f * 2] = s;
+                write_buf[f * 2 + 1] = s;
+            }
+            let _ = sink.write_stereo_f32(&write_buf);
+
+            let n = source.read_stereo_f32(&mut read_buf);
+            if n > 0 {
+                total_read_samples += n;
+                let rms = crate::compute_rms_f32(&read_buf[..n]);
+                if rms > peak_rms {
+                    peak_rms = rms;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let outgoing_vu = controls.outgoing_vu();
+        sink.stop();
+        source.stop();
+
+        println!(
+            "VB-Cable loopback complete: total_read_samples={total_read_samples}, peak_rms={peak_rms:.5}, outgoing_vu={outgoing_vu:.5}"
+        );
+        if perm == crate::AudioInputPermissionStatus::Authorized {
+            assert!(
+                peak_rms > 0.05,
+                "Permission is Authorized but VB-Cable captured near-silence (peak_rms={peak_rms:.5})"
+            );
+        }
     }
 }

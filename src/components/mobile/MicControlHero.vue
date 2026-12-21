@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { Mic, MicOff, Square } from '@lucide/vue';
+import { Mic, MicOff, Square, Volume2 } from '@lucide/vue';
 import { useAudioMeter } from '@/composables/useAudioMeter';
 import { useMobileStore } from '@/stores/mobileStore';
 
@@ -55,6 +55,23 @@ function onPttUp() {
     >
       <Mic class="h-3 w-3 shrink-0 text-emerald-400" />
       <span class="truncate">{{ store.selectedDevice?.label || 'Default Microphone' }}</span>
+    </div>
+
+    <button
+      v-if="store.returnAudioBlocked"
+      type="button"
+      class="inline-flex items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-500/20 px-3.5 py-1.5 text-[11px] font-semibold text-amber-100 transition hover:bg-amber-500/30"
+      @click="store.resumeReturnAudio()"
+    >
+      <Volume2 class="h-3.5 w-3.5 text-amber-300" />
+      <span>Tap to Enable Return Audio</span>
+    </button>
+    <div
+      v-else-if="store.returnAudioActive"
+      class="inline-flex items-center gap-1.5 rounded-full border border-sky-400/30 bg-sky-500/10 px-3 py-1 text-[11px] font-medium text-sky-200"
+    >
+      <Volume2 class="h-3 w-3 text-sky-400" />
+      <span>Return Audio Live</span>
     </div>
 
     <!-- Giant thumb-friendly Mute / PTT button -->

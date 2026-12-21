@@ -46,6 +46,7 @@ dependencies = [
  "anyhow",
  "audioadapter",
  "audioadapter-buffers",
+ "block2",
  "core-foundation",
  "core-foundation-sys",
  "coreaudio-sys",

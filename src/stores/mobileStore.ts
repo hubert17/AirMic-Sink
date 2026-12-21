@@ -26,6 +26,7 @@ export const useMobileStore = defineStore('mobile', () => {
   const isTestMode = ref(false);
   const localVu = ref(0);
   const returnAudioActive = ref(false);
+  const returnAudioBlocked = ref(false);
   const clientRttMs = ref(0);
   const errorMsg = ref<string | null>(null);
   const remoteTelemetry = ref<ReceiverTelemetrySnapshot | null>(null);
@@ -55,6 +56,9 @@ export const useMobileStore = defineStore('mobile', () => {
     },
     onReturnAudioActive: (active) => {
       returnAudioActive.value = active;
+    },
+    onReturnAudioBlocked: (blocked) => {
+      returnAudioBlocked.value = blocked;
     },
     onLatencyProbeResult: (rtt) => {
       clientRttMs.value = rtt;
@@ -166,8 +170,13 @@ export const useMobileStore = defineStore('mobile', () => {
     await keepAlive.stop();
     isTestMode.value = false;
     muted.value = false;
+    returnAudioBlocked.value = false;
     clientRttMs.value = 0;
     remoteTelemetry.value = null;
+  }
+
+  async function resumeReturnAudio() {
+    await client.resumeReturnAudio();
   }
 
   function setMuted(next: boolean) {
@@ -204,6 +213,7 @@ export const useMobileStore = defineStore('mobile', () => {
     isStreaming,
     localVu,
     returnAudioActive,
+    returnAudioBlocked,
     clientRttMs,
     errorMsg,
     remoteTelemetry,
@@ -218,6 +228,7 @@ export const useMobileStore = defineStore('mobile', () => {
     clearPasscode,
     startStream,
     stopStream,
+    resumeReturnAudio,
     setMuted,
     changeDevice,
   };

@@ -178,6 +178,7 @@ export interface WebRtcCallbacks {
   onLocalVu: (vu: number) => void;
   onRemoteTelemetry: (snap: ReceiverTelemetrySnapshot) => void;
   onReturnAudioActive: (active: boolean) => void;
+  onReturnAudioBlocked?: (blocked: boolean) => void;
   onLatencyProbeResult: (rttMs: number) => void;
   onUnexpectedClose?: () => void;
 }
@@ -236,6 +237,10 @@ export class WebRtcMicClient {
     this.preset = preset;
     this.isTestMode = isTestMode;
     this.callbacks.onSignalingState('connecting');
+
+    // Create return <audio> element synchronously inside the tap gesture so Android Chrome
+    // and iOS Safari allow playback when the remote WebRTC return track arrives asynchronously.
+    this.ensureReturnAudioElement();
 
     // 1. Capture microphone with preset constraints
     const stream = await navigator.mediaDevices.getUserMedia(
@@ -411,14 +416,14 @@ export class WebRtcMicClient {
         // Ignore if read-only in browser
       }
 
-      if (!this.returnAudioEl) {
-        this.returnAudioEl = document.createElement('audio');
-        this.returnAudioEl.autoplay = true;
-        this.returnAudioEl.setAttribute('playsinline', '');
-        document.body.appendChild(this.returnAudioEl);
-      }
-      this.returnAudioEl.srcObject = ev.streams[0] ?? new MediaStream([ev.track]);
-      void this.returnAudioEl.play().catch(() => {});
+      const el = this.ensureReturnAudioElement();
+      el.srcObject = ev.streams[0] ?? new MediaStream([ev.track]);
+      ev.track.onunmute = () => {
+        if (gen === this.sessionGeneration) {
+          void this.attemptReturnAudioPlay(gen);
+        }
+      };
+      void this.attemptReturnAudioPlay(gen);
     };
 
     await this.sendOffer(false, gen);
@@ -443,6 +448,42 @@ export class WebRtcMicClient {
         iceRestart,
       }),
     );
+  }
+
+  private ensureReturnAudioElement(): HTMLAudioElement {
+    if (!this.returnAudioEl) {
+      const el = document.createElement('audio');
+      el.autoplay = true;
+      el.muted = false;
+      (el as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+      el.setAttribute('playsinline', '');
+      document.body.appendChild(el);
+      this.returnAudioEl = el;
+    } else {
+      this.returnAudioEl.muted = false;
+    }
+    return this.returnAudioEl;
+  }
+
+  private async attemptReturnAudioPlay(gen: number): Promise<boolean> {
+    const el = this.returnAudioEl;
+    if (!el || gen !== this.sessionGeneration) return false;
+    try {
+      await el.play();
+      if (gen === this.sessionGeneration) {
+        this.callbacks.onReturnAudioBlocked?.(false);
+      }
+      return true;
+    } catch {
+      if (gen === this.sessionGeneration) {
+        this.callbacks.onReturnAudioBlocked?.(true);
+      }
+      return false;
+    }
+  }
+
+  async resumeReturnAudio(): Promise<boolean> {
+    return this.attemptReturnAudioPlay(this.sessionGeneration);
   }
 
   async triggerIceRestart(): Promise<void> {
@@ -680,6 +721,7 @@ export class WebRtcMicClient {
     }
     this.callbacks.onLocalVu(0);
     this.callbacks.onReturnAudioActive(false);
+    this.callbacks.onReturnAudioBlocked?.(false);
     this.callbacks.onSignalingState('disconnected');
     this.callbacks.onWebRtcState('offline');
   }

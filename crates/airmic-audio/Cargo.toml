@@ -20,6 +20,7 @@ nnnoiseless = "0.5"
 hound = "3.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 core-foundation = "0.10"
 core-foundation-sys = "0.8"
 coreaudio-sys = "0.2"

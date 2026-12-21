@@ -1,5 +1,7 @@
 export type AudioPreset = 'studioVoice' | 'ultraLowLan' | 'travelResilient' | 'musicHiFi';
 
+export type AudioInputPermissionStatus = 'authorized' | 'notDetermined' | 'denied' | 'restricted';
+
 export interface DspSettings {
   hpfEnabled: boolean;
   rnnoiseEnabled: boolean;
@@ -106,6 +108,7 @@ export interface AppStateSnapshot {
   tunnel: TunnelRuntimeSnapshot;
   virtualDevices: VirtualAudioDevice[];
   driverStatus: DriverSetupStatus;
+  micPermission: AudioInputPermissionStatus;
 }
 
 export interface ReceiverTelemetrySnapshot {

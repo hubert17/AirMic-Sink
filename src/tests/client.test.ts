@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   deriveWebSocketUrl,
   extractAndScrubPasscodeHash,
   formatPasscodeInput,
   isBluetoothMicLabel,
   rewriteSdpOpusFmtp,
+  WebRtcMicClient,
 } from '../composables/useWebRtcClient';
 import { extractCloudflareTunnelToken } from '../utils/tunnelToken';
 import {
@@ -212,5 +213,71 @@ describe('Mobile localStorage persistence helpers', () => {
     expect(() => savePreset('studioVoice', throwingStorage)).not.toThrow();
     expect(readSavedPreset(throwingStorage)).toBeNull();
     expect(readSavedPasscode(null)).toBeNull();
+  });
+});
+
+describe('WebRtcMicClient return audio autoplay recovery', () => {
+  it('reports blocked autoplay and clears blocked state when resumeReturnAudio succeeds', async () => {
+    const blockedEvents: boolean[] = [];
+    let shouldReject = true;
+
+    const fakeAudioEl = {
+      autoplay: false,
+      muted: false,
+      playsInline: false,
+      srcObject: null as unknown,
+      setAttribute: vi.fn(),
+      play: vi.fn(() =>
+        shouldReject
+          ? Promise.reject(new DOMException('Autoplay blocked', 'NotAllowedError'))
+          : Promise.resolve(),
+      ),
+      pause: vi.fn(),
+      remove: vi.fn(),
+    };
+
+    const origDocument = (globalThis as { document?: unknown }).document;
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const origCancelRaf = (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
+    (globalThis as { document?: unknown }).document = {
+      createElement: vi.fn(() => fakeAudioEl),
+      body: { appendChild: vi.fn() },
+    };
+    (globalThis as { window?: unknown }).window = {
+      clearInterval: vi.fn(),
+      clearTimeout: vi.fn(),
+    };
+    (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame = vi.fn();
+
+    try {
+      const client = new WebRtcMicClient({
+        onSignalingState: () => {},
+        onWebRtcState: () => {},
+        onError: () => {},
+        onLocalVu: () => {},
+        onRemoteTelemetry: () => {},
+        onReturnAudioActive: () => {},
+        onReturnAudioBlocked: (blocked) => blockedEvents.push(blocked),
+        onLatencyProbeResult: () => {},
+      });
+
+      // Prime the gesture-bound return audio element
+      (client as unknown as { ensureReturnAudioElement: () => typeof fakeAudioEl }).ensureReturnAudioElement();
+      const firstAttempt = await client.resumeReturnAudio();
+      expect(firstAttempt).toBe(false);
+      expect(blockedEvents).toEqual([true]);
+
+      shouldReject = false;
+      const retryAttempt = await client.resumeReturnAudio();
+      expect(retryAttempt).toBe(true);
+      expect(blockedEvents).toEqual([true, false]);
+
+      client.stop();
+      expect(blockedEvents).toEqual([true, false, false]);
+    } finally {
+      (globalThis as { document?: unknown }).document = origDocument;
+      (globalThis as { window?: unknown }).window = origWindow;
+      (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame = origCancelRaf;
+    }
   });
 });

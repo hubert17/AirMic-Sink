@@ -4,14 +4,16 @@ mod tray;
 mod tunnel;
 
 use airmic_audio::platform::{
-    DeviceChangeWatcher, check_driver_setup_status_from_devices, create_virtual_sink,
-    create_virtual_source, enumerate_virtual_devices,
+    DeviceChangeWatcher, audio_input_permission_status, check_driver_setup_status_from_devices,
+    create_virtual_sink, create_virtual_source, enumerate_virtual_devices,
     install_virtual_driver as install_platform_driver, missing_virtual_sink_message,
-    sanitize_routing_selection, select_default_routing, virtual_driver_download_url,
+    request_audio_input_permission, sanitize_routing_selection, select_default_routing,
+    virtual_driver_download_url,
 };
 use airmic_audio::test_tone::SineWaveTestRunner;
 use airmic_audio::{
-    AudioRuntimeControls, DriverSetupStatus, DspSettings, VirtualAudioDevice,
+    AudioInputPermissionStatus, AudioRuntimeControls, DriverSetupStatus, DspSettings,
+    VirtualAudioDevice,
 };
 use airmic_protocol::{ReceiverTelemetrySnapshot, TurnConfig};
 use airmic_rtc::{
@@ -53,6 +55,7 @@ pub struct AppStateSnapshot {
     pub tunnel: TunnelRuntimeSnapshot,
     pub virtual_devices: Vec<VirtualAudioDevice>,
     pub driver_status: DriverSetupStatus,
+    pub mic_permission: AudioInputPermissionStatus,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -308,6 +311,7 @@ impl AppState {
         let orbstack_origin = format!("http://host.docker.internal:{}", cfg.server_port);
 
         let driver_status = check_driver_setup_status_from_devices(&devices);
+        let mic_permission = audio_input_permission_status();
 
         AppStateSnapshot {
             server_running,
@@ -326,6 +330,7 @@ impl AppState {
             tunnel: self.tunnel.snapshot(),
             virtual_devices: devices,
             driver_status,
+            mic_permission,
         }
     }
 }
@@ -606,6 +611,8 @@ async fn set_audio_routing(
         output_sink_uid.as_deref(),
         input_capture_uid.as_deref(),
     );
+    let needs_mic_prompt = sanitized.input_capture_uid.is_some()
+        && audio_input_permission_status() == AudioInputPermissionStatus::NotDetermined;
     {
         let mut cfg = state.config.lock();
         cfg.output_sink_uid = sanitized.output_sink_uid;
@@ -613,11 +620,43 @@ async fn set_audio_routing(
         cfg.has_saved_routing = true;
         save_config(&cfg);
     }
+    if needs_mic_prompt {
+        let perm = tokio::task::spawn_blocking(request_audio_input_permission)
+            .await
+            .map_err(|e| e.to_string())?;
+        tracing::info!("Audio input permission result after routing update: {perm:?}");
+    }
     if state.is_server_running() {
         state.stop_server().await;
         state.start_server().await?;
     }
     Ok(state.snapshot())
+}
+
+#[tauri::command]
+async fn request_mic_permission(
+    state: tauri::State<'_, AppState>,
+) -> Result<AppStateSnapshot, String> {
+    let perm = tokio::task::spawn_blocking(request_audio_input_permission)
+        .await
+        .map_err(|e| e.to_string())?;
+    tracing::info!("Audio input permission check/request returned: {perm:?}");
+    Ok(state.snapshot())
+}
+
+#[tauri::command]
+fn open_mic_privacy_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+            .status()
+            .map_err(|e| format!("Failed opening System Settings: {e}"))?;
+        if !status.success() {
+            return Err("Failed opening macOS Microphone Privacy settings.".to_string());
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1039,6 +1078,8 @@ pub fn run() {
     save_config(&cfg);
 
     let auto_start = cfg.auto_start_server && cfg.output_sink_uid.is_some();
+    let prompt_mic_on_start = cfg.input_capture_uid.is_some()
+        && audio_input_permission_status() == AudioInputPermissionStatus::NotDetermined;
     let shortcut_str = cfg.global_mute_shortcut.clone();
     let tunnel = Arc::new(TunnelManager::new(
         support_dir.join("bin"),
@@ -1108,6 +1149,17 @@ pub fn run() {
                     let st = handle.state::<AppState>();
                     if let Err(err) = st.start_server().await {
                         tracing::warn!("Auto-start skipped: {err}");
+                    }
+                    let _ = handle.emit("airmic://state-dirty", ());
+                });
+            }
+
+            if prompt_mic_on_start {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let perm = tokio::task::spawn_blocking(request_audio_input_permission).await;
+                    if let Ok(status) = perm {
+                        tracing::info!("Startup audio input permission status: {status:?}");
                     }
                     let _ = handle.emit("airmic://state-dirty", ());
                 });
@@ -1189,6 +1241,8 @@ pub fn run() {
             set_custom_passcode,
             rescan_virtual_devices,
             set_audio_routing,
+            request_mic_permission,
+            open_mic_privacy_settings,
             install_virtual_driver,
             open_driver_download,
             open_cloudflare_turn_dashboard,

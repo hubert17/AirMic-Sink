@@ -67,6 +67,15 @@ pub struct DriverSetupStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum AudioInputPermissionStatus {
+    Authorized,
+    NotDetermined,
+    Denied,
+    Restricted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DspSettings {
     pub hpf_enabled: bool,
     pub rnnoise_enabled: bool,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { Activity, Mic, MicOff, RefreshCw, Volume2, Waves } from '@lucide/vue';
+import { AlertTriangle, Activity, Mic, MicOff, RefreshCw, Volume2, Waves } from '@lucide/vue';
 import { useAudioMeter } from '@/composables/useAudioMeter';
 import { useDesktopStore } from '@/stores/desktopStore';
 
@@ -190,6 +190,48 @@ function onInputChange(ev: Event) {
           </template>
         </p>
         <canvas ref="outMeterCanvas" width="320" height="8" class="h-2 w-full rounded-full" />
+        <div
+          v-if="
+            store.isMac &&
+            store.state?.config.inputCaptureUid &&
+            store.state.micPermission !== 'authorized'
+          "
+          class="flex flex-col gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5 text-[11px] text-amber-100"
+        >
+          <div class="flex items-start gap-2">
+            <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <p class="leading-snug">
+              macOS Microphone access is required to capture audio from virtual buses like
+              <strong>{{ selectedInName || 'VB-Cable' }}</strong> (otherwise macOS sends silence).
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 pl-5">
+            <button
+              v-if="store.state.micPermission === 'notDetermined'"
+              type="button"
+              class="rounded-md border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 transition hover:bg-amber-500/30"
+              @click="store.requestMicPermission()"
+            >
+              Grant Microphone Access
+            </button>
+            <template v-else>
+              <button
+                type="button"
+                class="rounded-md border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 transition hover:bg-amber-500/30"
+                @click="store.openMicPrivacySettings()"
+              >
+                Open Privacy Settings
+              </button>
+              <button
+                type="button"
+                class="rounded-md border border-white/15 bg-zinc-900/70 px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-zinc-800"
+                @click="store.refreshState()"
+              >
+                Recheck
+              </button>
+            </template>
+          </div>
+        </div>
       </div>
     </div>
 
