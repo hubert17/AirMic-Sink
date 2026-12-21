@@ -114,6 +114,8 @@ impl AudioPlayoutWorker {
                     }
                 };
                 let mut jb = AdaptiveJitterBuffer::new(spec.ptime_ms, spec.max_jitter_ceiling_ms);
+                jb.set_min_floor_ms(spec.min_jitter_floor_ms);
+                jb.reset();
                 let mut asrc = match ClockDriftResampler::new(
                     TARGET_SAMPLE_RATE,
                     sink_rate,
@@ -155,6 +157,7 @@ impl AudioPlayoutWorker {
                                 decoder = new_dec;
                             }
                             jb.set_frame_ms(ns.ptime_ms);
+                            jb.set_min_floor_ms(ns.min_jitter_floor_ms);
                             jb.set_ceiling_ms(ns.max_jitter_ceiling_ms);
                             jb.reset();
                             asrc.reset();

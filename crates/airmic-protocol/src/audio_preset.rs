@@ -29,6 +29,7 @@ pub struct PresetSpec {
     pub browser_agc: bool,
     pub default_rnnoise: bool,
     pub osce_complexity: i32,
+    pub min_jitter_floor_ms: u16,
     pub max_jitter_ceiling_ms: u16,
 }
 
@@ -47,6 +48,7 @@ impl AudioPreset {
                 browser_agc: true,
                 default_rnnoise: false,
                 osce_complexity: 6,
+                min_jitter_floor_ms: 30,
                 max_jitter_ceiling_ms: 120,
             },
             Self::UltraLowLan => PresetSpec {
@@ -61,6 +63,7 @@ impl AudioPreset {
                 browser_agc: true,
                 default_rnnoise: false,
                 osce_complexity: 5,
+                min_jitter_floor_ms: 20,
                 max_jitter_ceiling_ms: 80,
             },
             Self::TravelResilient => PresetSpec {
@@ -75,6 +78,7 @@ impl AudioPreset {
                 browser_agc: true,
                 default_rnnoise: false,
                 osce_complexity: 7,
+                min_jitter_floor_ms: 30,
                 max_jitter_ceiling_ms: 150,
             },
             Self::MusicHiFi => PresetSpec {
@@ -89,6 +93,7 @@ impl AudioPreset {
                 browser_agc: false,
                 default_rnnoise: false,
                 osce_complexity: 5,
+                min_jitter_floor_ms: 60,
                 max_jitter_ceiling_ms: 180,
             },
         }

@@ -4,6 +4,7 @@ import {
   extractAndScrubPasscodeHash,
   formatPasscodeInput,
   isBluetoothMicLabel,
+  PRESET_CONFIGS,
   rewriteSdpOpusFmtp,
   WebRtcMicClient,
 } from '../composables/useWebRtcClient';
@@ -279,5 +280,12 @@ describe('WebRtcMicClient return audio autoplay recovery', () => {
       (globalThis as { window?: unknown }).window = origWindow;
       (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame = origCancelRaf;
     }
+  });
+
+  it('sets a slightly higher return playout delay only for musicHiFi', () => {
+    expect(PRESET_CONFIGS.musicHiFi.returnPlayoutDelayMs).toBe(60);
+    expect(PRESET_CONFIGS.studioVoice.returnPlayoutDelayMs).toBe(20);
+    expect(PRESET_CONFIGS.ultraLowLan.returnPlayoutDelayMs).toBe(20);
+    expect(PRESET_CONFIGS.travelResilient.returnPlayoutDelayMs).toBe(20);
   });
 });

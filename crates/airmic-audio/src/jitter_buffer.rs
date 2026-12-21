@@ -47,6 +47,7 @@ pub struct AdaptiveJitterBuffer {
 
     // Adaptive delay bounds (ms)
     frame_ms: f32,
+    min_floor_ms: f32,
     floor_ms: f32,
     ceiling_ms: f32,
     target_delay_ms: f32,
@@ -70,6 +71,7 @@ impl AdaptiveJitterBuffer {
             loss_window: VecDeque::with_capacity(128),
             consecutive_plc: 0,
             frame_ms: frame_f,
+            min_floor_ms: 0.0,
             floor_ms,
             ceiling_ms: ceiling_f,
             target_delay_ms: floor_ms + 10.0,
@@ -80,7 +82,14 @@ impl AdaptiveJitterBuffer {
     pub fn set_frame_ms(&mut self, frame_ms: u16) {
         let frame_f = (frame_ms as f32).clamp(10.0, 20.0);
         self.frame_ms = frame_f;
-        self.floor_ms = (frame_f * 1.5).max(20.0);
+        self.floor_ms = (frame_f * 1.5).max(20.0).max(self.min_floor_ms);
+        self.target_delay_ms = self.target_delay_ms.clamp(self.floor_ms, self.ceiling_ms);
+    }
+
+    pub fn set_min_floor_ms(&mut self, min_floor_ms: u16) {
+        self.min_floor_ms = min_floor_ms as f32;
+        self.floor_ms = (self.frame_ms * 1.5).max(20.0).max(self.min_floor_ms);
+        self.ceiling_ms = self.ceiling_ms.max(self.floor_ms + 20.0);
         self.target_delay_ms = self.target_delay_ms.clamp(self.floor_ms, self.ceiling_ms);
     }
 
@@ -99,7 +108,7 @@ impl AdaptiveJitterBuffer {
         self.loss_window.clear();
         self.consecutive_plc = 0;
         self.buffered_packets = 0;
-        self.target_delay_ms = self.floor_ms + 10.0;
+        self.target_delay_ms = (self.floor_ms + 10.0).min(self.ceiling_ms);
     }
 
     #[inline]
@@ -417,5 +426,24 @@ mod tests {
             jb.pop_playout(false),
             PlayoutAction::DecodePacket(vec![1103_u16 as u8, (1103_u16 >> 8) as u8])
         );
+    }
+
+    #[test]
+    fn min_floor_ms_enforces_higher_music_hifi_floor_under_zero_jitter() {
+        let mut jb = AdaptiveJitterBuffer::new(20, 180);
+        jb.set_min_floor_ms(60);
+        jb.reset();
+        assert!((jb.target_delay_ms() - 70.0).abs() < 0.01);
+
+        let t0 = Instant::now();
+        for seq in 0..100_u16 {
+            jb.push(pkt(seq, seq as u32 * 960, t0 + Duration::from_millis(seq as u64 * 20)));
+            let _ = jb.pop_playout(false);
+            assert!(
+                jb.target_delay_ms() >= 60.0,
+                "target_delay_ms decayed below 60 ms floor: {}",
+                jb.target_delay_ms()
+            );
+        }
     }
 }

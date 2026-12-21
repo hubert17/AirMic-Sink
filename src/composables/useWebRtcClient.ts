@@ -13,6 +13,7 @@ export interface PresetMediaConfig {
   noiseSuppression: boolean;
   autoGainControl: boolean;
   useFec: boolean;
+  returnPlayoutDelayMs: number;
 }
 
 export const PRESET_CONFIGS: Record<AudioPreset, PresetMediaConfig> = {
@@ -24,6 +25,7 @@ export const PRESET_CONFIGS: Record<AudioPreset, PresetMediaConfig> = {
     noiseSuppression: true,
     autoGainControl: true,
     useFec: true,
+    returnPlayoutDelayMs: 20,
   },
   ultraLowLan: {
     channels: 1,
@@ -33,6 +35,7 @@ export const PRESET_CONFIGS: Record<AudioPreset, PresetMediaConfig> = {
     noiseSuppression: false,
     autoGainControl: true,
     useFec: true,
+    returnPlayoutDelayMs: 20,
   },
   travelResilient: {
     channels: 1,
@@ -42,6 +45,7 @@ export const PRESET_CONFIGS: Record<AudioPreset, PresetMediaConfig> = {
     noiseSuppression: true,
     autoGainControl: true,
     useFec: true,
+    returnPlayoutDelayMs: 20,
   },
   musicHiFi: {
     channels: 2,
@@ -51,6 +55,7 @@ export const PRESET_CONFIGS: Record<AudioPreset, PresetMediaConfig> = {
     noiseSuppression: false,
     autoGainControl: false,
     useFec: false,
+    returnPlayoutDelayMs: 60,
   },
 };
 
@@ -409,9 +414,10 @@ export class WebRtcMicClient {
         jitterBufferTarget?: number;
       };
       // Feature-detect low-latency browser playout hints (Chrome / supported Safari)
+      const targetMs = PRESET_CONFIGS[this.preset].returnPlayoutDelayMs;
       try {
-        if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0.02;
-        if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 20;
+        if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = targetMs / 1000;
+        if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = targetMs;
       } catch {
         // Ignore if read-only in browser
       }
