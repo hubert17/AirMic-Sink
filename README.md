@@ -124,7 +124,7 @@ To preserve deterministic real-time communication across unpredictable networks,
 
 ## 📦 Download & Install (macOS Apple Silicon)
 
-1. Download **`AirMic_2.1.1_aarch64.dmg`** from [GitHub Releases](https://github.com/hubert17/AirMic-Sink/releases), open it, and drag **AirMic.app** into your **`/Applications`** folder.
+1. Download **`AirMic_2.1.2_aarch64.dmg`** from [GitHub Releases](https://github.com/hubert17/AirMic-Sink/releases), open it, and drag **AirMic.app** into your **`/Applications`** folder.
 
 > [!IMPORTANT]
 > **macOS Gatekeeper Notice (Required Once Before First Launch)**
