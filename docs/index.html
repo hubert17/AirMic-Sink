@@ -1,0 +1,696 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>try{const s=localStorage.getItem("color-scheme");if(s==="light"||s==="dark")document.querySelector('meta[name="color-scheme"]').content=s;}catch{}</script>
+    <title>AirMic-Sink — Ultra-Low-Latency WebRTC Virtual Microphone</title>
+    <meta
+      name="description"
+      content="Stream broadcast-grade Opus microphone audio from any phone browser directly into a native virtual audio bus on macOS Apple Silicon or Windows 11. Built in Rust, Tauri v2, and Vue 3."
+    />
+    <meta property="og:title" content="AirMic-Sink — Ultra-Low-Latency WebRTC Virtual Microphone" />
+    <meta
+      property="og:description"
+      content="Native Rust + Tauri v2 WebRTC virtual microphone receiver with built-in cloudflared sidecar, CoreAudio HAL / WASAPI Exclusive injection, and zero-install mobile PWA."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://hubert17.github.io/AirMic-Sink/" />
+    <meta property="og:image" content="https://hubert17.github.io/AirMic-Sink/assets/airmic-icon.png" />
+    <link rel="icon" type="image/png" href="assets/favicon.png" />
+    <link rel="stylesheet" href="styles.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="#top">
+          <img src="assets/airmic-icon.png" alt="" width="30" height="30" />
+          <span>AirMic-Sink</span>
+          <span class="version-pill" data-release-version>v2.1.2</span>
+        </a>
+
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="#pipeline">Pipeline</a>
+          <a href="#remote-gap">Remote Gap</a>
+          <a href="#presets">Presets</a>
+          <a href="#install">Install</a>
+          <a href="#faq">FAQ</a>
+        </nav>
+
+        <div class="header-actions">
+          <a
+            class="icon-btn"
+            href="https://github.com/hubert17/AirMic-Sink"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="View AirMic-Sink on GitHub"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"
+              />
+            </svg>
+            <span>GitHub</span>
+          </a>
+
+          <button type="button" id="theme-toggle" class="icon-btn theme-toggle">
+            <span class="icon-to-light">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+              </svg>
+              <span class="sr-only">Switch to light theme</span>
+            </span>
+            <span class="icon-to-dark">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+              </svg>
+              <span class="sr-only">Switch to dark theme</span>
+            </span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <!-- Hero -->
+      <section id="top" class="hero container">
+        <div class="eyebrow">Rust · Tauri v2 · WebRTC Opus · CoreAudio &amp; WASAPI</div>
+        <h1>Ultra-Low-Latency WebRTC Virtual Microphone for Remote Hosts</h1>
+        <p class="hero-lead">
+          Capture broadcast-grade Opus voice from a phone browser, traverse international networks
+          with zero standalone signaling servers, and inject directly into a native virtual audio
+          bus for Microsoft Teams, Zoom, Discord, and OBS.
+        </p>
+
+        <div class="cta-row">
+          <a
+            id="dl-macos"
+            class="btn btn-primary"
+            href="https://github.com/hubert17/AirMic-Sink/releases/download/v2.1.2/AirMic_2.1.2_aarch64.dmg"
+          >
+            <span>Download for macOS</span>
+            <span class="btn-sub">arm64</span>
+          </a>
+          <a
+            id="dl-windows"
+            class="btn"
+            href="https://github.com/hubert17/AirMic-Sink/releases/latest"
+          >
+            <span>Download for Windows 11</span>
+            <span class="btn-sub">x64 / ARM64</span>
+          </a>
+          <a
+            class="btn"
+            href="https://github.com/hubert17/AirMic-Sink/releases"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <span>View Releases</span>
+          </a>
+        </div>
+
+        <div class="metrics-grid">
+          <div class="metric-card">
+            <div class="metric-value emerald">2.67 ms</div>
+            <div class="metric-label">CoreAudio HAL 128-frame quantum</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value sky">48 kHz</div>
+            <div class="metric-label">Unified Opus OSCE / FEC pipeline</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value violet">~66 KB</div>
+            <div class="metric-label">Embedded gzipped Vue 3 mobile PWA</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-value amber">1 Binary</div>
+            <div class="metric-label">WebRTC receiver, Axum hub &amp; sidecar</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Signal Flow Pipeline Diagram -->
+      <section id="pipeline" class="section container reveal">
+        <div class="section-header">
+          <span class="section-tag">Architecture</span>
+          <h2>End-to-End Signal Flow</h2>
+          <p>
+            One native desktop binary embeds the Axum signaling hub, mobile web client, managed
+            <code>cloudflared</code> sidecar, WebRTC engine, and lock-free real-time audio worker.
+          </p>
+        </div>
+
+        <figure class="diagram-card" style="margin: 0">
+          <svg
+            class="pipeline-svg"
+            viewBox="0 0 980 260"
+            role="img"
+            aria-label="Signal flow from Phone Browser over WebRTC and Cloudflare Tunnel into AirMic-Sink, virtual audio bus, and Microsoft Teams or Zoom"
+          >
+            <defs>
+              <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--emerald)" />
+              </marker>
+              <marker id="arrow-sky" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--sky)" />
+              </marker>
+              <marker id="arrow-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--violet)" />
+              </marker>
+            </defs>
+
+            <!-- Phone Node -->
+            <rect x="16" y="42" width="166" height="176" rx="16" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-width="1.5" />
+            <text x="99" y="76" text-anchor="middle" fill="var(--text)" font-size="14" font-weight="700">Remote Phone</text>
+            <text x="99" y="96" text-anchor="middle" fill="var(--muted)" font-size="11.5">Zero-Install PWA</text>
+            <rect x="34" y="114" width="130" height="32" rx="8" fill="var(--emerald-soft)" stroke="var(--emerald)" stroke-opacity="0.45" />
+            <text x="99" y="134" text-anchor="middle" fill="var(--emerald)" font-size="11" font-weight="700">Mic → Opus Enc</text>
+            <rect x="34" y="158" width="130" height="32" rx="8" fill="var(--sky-soft)" stroke="var(--sky)" stroke-opacity="0.45" />
+            <text x="99" y="178" text-anchor="middle" fill="var(--sky)" font-size="11" font-weight="700">Speaker ← Return</text>
+
+            <!-- Transport Node -->
+            <rect x="234" y="28" width="184" height="204" rx="16" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-width="1.5" stroke-dasharray="5 4" />
+            <text x="326" y="56" text-anchor="middle" fill="var(--muted)" font-size="11" font-weight="700" letter-spacing="0.06em">NETWORK TRAVERSAL</text>
+            <rect x="250" y="70" width="152" height="38" rx="8" fill="var(--violet-soft)" stroke="var(--violet)" stroke-opacity="0.45" />
+            <text x="326" y="88" text-anchor="middle" fill="var(--violet)" font-size="11" font-weight="700">WSS Signaling</text>
+            <text x="326" y="102" text-anchor="middle" fill="var(--muted)" font-size="9.5">cloudflared :8443</text>
+
+            <rect x="250" y="120" width="152" height="38" rx="8" fill="var(--emerald-soft)" stroke="var(--emerald)" stroke-opacity="0.45" />
+            <text x="326" y="138" text-anchor="middle" fill="var(--emerald)" font-size="11" font-weight="700">P2P WebRTC UDP</text>
+            <text x="326" y="152" text-anchor="middle" fill="var(--muted)" font-size="9.5">STUN · ICE Restart</text>
+
+            <rect x="250" y="170" width="152" height="38" rx="8" fill="var(--sky-soft)" stroke="var(--sky)" stroke-opacity="0.45" />
+            <text x="326" y="188" text-anchor="middle" fill="var(--sky)" font-size="11" font-weight="700">Optional TURN</text>
+            <text x="326" y="202" text-anchor="middle" fill="var(--muted)" font-size="9.5">Cloudflare Realtime</text>
+
+            <!-- AirMic-Sink Host Node -->
+            <rect x="470" y="42" width="248" height="176" rx="16" fill="var(--bg-subtle)" stroke="var(--violet)" stroke-opacity="0.5" stroke-width="1.5" />
+            <text x="594" y="72" text-anchor="middle" fill="var(--text)" font-size="14" font-weight="700">AirMic-Sink (Home Host)</text>
+            <text x="594" y="90" text-anchor="middle" fill="var(--muted)" font-size="11">Rust · Axum 0.8 · webrtc 0.21</text>
+
+            <rect x="488" y="106" width="212" height="44" rx="8" fill="var(--emerald-soft)" stroke="var(--emerald)" stroke-opacity="0.45" />
+            <text x="594" y="125" text-anchor="middle" fill="var(--emerald)" font-size="10.8" font-weight="700">JitterBuf → Opus OSCE → DSP → ASRC</text>
+            <text x="594" y="141" text-anchor="middle" fill="var(--muted)" font-size="9.5">Lock-free rtrb · CoreAudio / WASAPI</text>
+
+            <rect x="488" y="160" width="212" height="40" rx="8" fill="var(--sky-soft)" stroke="var(--sky)" stroke-opacity="0.45" />
+            <text x="594" y="178" text-anchor="middle" fill="var(--sky)" font-size="10.8" font-weight="700">Optional Return Capture</text>
+            <text x="594" y="192" text-anchor="middle" fill="var(--muted)" font-size="9.5">VB-Cable / BH 16ch / WASAPI Loopback</text>
+
+            <!-- Virtual Bus & Teams -->
+            <rect x="770" y="42" width="194" height="176" rx="16" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-width="1.5" />
+            <text x="867" y="76" text-anchor="middle" fill="var(--text)" font-size="14" font-weight="700">Meeting App</text>
+            <text x="867" y="95" text-anchor="middle" fill="var(--muted)" font-size="11">MS Teams · Zoom · OBS</text>
+
+            <rect x="788" y="112" width="158" height="36" rx="8" fill="var(--emerald-soft)" stroke="var(--emerald)" stroke-opacity="0.45" />
+            <text x="867" y="134" text-anchor="middle" fill="var(--emerald)" font-size="10.8" font-weight="700">Mic: BlackHole / VB-Cable</text>
+
+            <rect x="788" y="160" width="158" height="36" rx="8" fill="var(--sky-soft)" stroke="var(--sky)" stroke-opacity="0.45" />
+            <text x="867" y="182" text-anchor="middle" fill="var(--sky)" font-size="10.8" font-weight="700">Speaker: Return Bus</text>
+
+            <!-- Connecting Arrows -->
+            <line x1="184" y1="89" x2="248" y2="89" stroke="var(--violet)" stroke-width="2" marker-end="url(#arrow-violet)" marker-start="url(#arrow-violet)" />
+            <line x1="404" y1="89" x2="468" y2="89" stroke="var(--violet)" stroke-width="2" marker-end="url(#arrow-violet)" marker-start="url(#arrow-violet)" />
+
+            <line x1="166" y1="130" x2="248" y2="138" stroke="var(--emerald)" stroke-width="2.2" marker-end="url(#arrow-emerald)" />
+            <line x1="404" y1="138" x2="486" y2="128" stroke="var(--emerald)" stroke-width="2.2" marker-end="url(#arrow-emerald)" />
+            <line x1="702" y1="130" x2="786" y2="130" stroke="var(--emerald)" stroke-width="2.2" marker-end="url(#arrow-emerald)" />
+
+            <line x1="786" y1="178" x2="702" y2="178" stroke="var(--sky)" stroke-width="2.2" marker-end="url(#arrow-sky)" />
+            <line x1="486" y1="182" x2="404" y2="188" stroke="var(--sky)" stroke-width="2.2" marker-end="url(#arrow-sky)" />
+            <line x1="248" y1="188" x2="166" y2="174" stroke="var(--sky)" stroke-width="2.2" marker-end="url(#arrow-sky)" />
+          </svg>
+          <figcaption class="diagram-caption">
+            Control signaling travels over authenticated WSS (hash-fragment <code>#key=</code>);
+            media travels directly over P2P WebRTC UDP with automatic Cloudflare TURN fallback.
+          </figcaption>
+        </figure>
+      </section>
+
+      <!-- Rationale Section (GitHub Pages only — intentionally omitted from README.md) -->
+      <section id="remote-gap" class="section container reveal">
+        <div class="section-header">
+          <span class="section-tag">Context</span>
+          <h2>The Remote Desktop Audio Gap</h2>
+          <p>
+            Why AirMic-Sink exists as a dedicated companion channel alongside remote-desktop
+            software for distributed work and cross-border travel.
+          </p>
+        </div>
+
+        <div class="gap-grid">
+          <article class="gap-card">
+            <h3>Geofenced Corporate Communications</h3>
+            <p>
+              Many organizations now geofence corporate communication tooling. Meeting platforms
+              such as <strong>Microsoft Teams</strong> routinely flag sign-ins and meeting joins
+              that originate outside a user's usual and expected geographic location.
+            </p>
+          </article>
+
+          <article class="gap-card">
+            <h3>Friction for Digital Nomads</h3>
+            <p>
+              For engineers and remote professionals traveling across regions, those location
+              policies turn ordinary meetings into a counterintuitive operational hurdle—even when
+              using authorized devices and accounts.
+            </p>
+          </article>
+
+          <article class="gap-card">
+            <h3>Why VPNs Raise Higher Red Flags</h3>
+            <p>
+              Routing corporate traffic through commercial or self-hosted VPNs often triggers even
+              stricter alerts—such as datacenter ASN checks, impossible-travel detections, and
+              conditional-access lockouts—making VPNs a fragile workaround.
+            </p>
+          </article>
+
+          <article class="gap-card">
+            <h3>The Missing Upstream Mic in Remote Desktop</h3>
+            <p>
+              Joining Teams directly on a home machine via <strong>AnyDesk</strong> or
+              <strong>RustDesk</strong> keeps corporate sessions anchored at home. While both stream
+              audio from the host machine to your remote device, <strong>neither supports sending
+              your remote microphone back to the host machine</strong>.
+            </p>
+          </article>
+        </div>
+
+        <div class="comparison-strip" aria-label="Comparison of remote desktop audio capabilities">
+          <div class="compare-col">
+            <h3>
+              <span>AnyDesk / RustDesk Alone</span>
+              <span class="status-badge status-note">One-Way Audio</span>
+            </h3>
+            <ul class="compare-list">
+              <li>
+                <span>Host Desktop &amp; Teams Session</span>
+                <span class="status-badge status-ok">Supported</span>
+              </li>
+              <li>
+                <span>Host Speaker Audio → Remote Device</span>
+                <span class="status-badge status-ok">Supported</span>
+              </li>
+              <li>
+                <span>Remote Microphone → Host Machine</span>
+                <span class="status-badge status-miss">Missing</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="compare-col highlight">
+            <h3>
+              <span>Remote Desktop + AirMic-Sink</span>
+              <span class="status-badge status-ok">Full-Duplex</span>
+            </h3>
+            <ul class="compare-list">
+              <li>
+                <span>Host Desktop &amp; Teams Session</span>
+                <span class="status-badge status-ok">Anchored at Home</span>
+              </li>
+              <li>
+                <span>Host Speaker Audio → Remote Device</span>
+                <span class="status-badge status-ok">Supported</span>
+              </li>
+              <li>
+                <span>Remote Microphone → Host Machine</span>
+                <span class="status-badge status-ok">Native Virtual Mic</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- Audio Mode Presets -->
+      <section id="presets" class="section container reveal">
+        <div class="section-header">
+          <span class="section-tag">Audio Modes</span>
+          <h2>Four Tuned Opus Presets</h2>
+          <p>
+            Every preset runs at a unified <code>48 kHz</code> clock with DTX disabled
+            (<code>usedtx=0</code>) so silence never stalls packet pacing. Pick the balance of
+            latency, loss resilience, and fidelity that fits your connection.
+          </p>
+        </div>
+
+        <div
+          tabindex="0"
+          role="region"
+          aria-labelledby="presets-caption"
+          class="table-wrapper"
+        >
+          <table class="presets-table">
+            <caption id="presets-caption">
+              AirMic-Sink WebRTC audio preset specifications (CoreAudio / WASAPI sink cushion: 30 ms across all presets).
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Preset</th>
+                <th scope="col">Bitrate &amp; Mode</th>
+                <th scope="col">Frame</th>
+                <th scope="col">Channels</th>
+                <th scope="col">In-Band FEC</th>
+                <th scope="col">Browser DSP</th>
+                <th scope="col">Desktop Buffer</th>
+                <th scope="col">Mobile Return</th>
+                <th scope="col">Best For</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Studio Voice <span class="preset-tag">Default</span></th>
+                <td><code>48 kbps VBR</code></td>
+                <td><code>20 ms</code></td>
+                <td>Mono (1ch)</td>
+                <td>On</td>
+                <td>AEC / NS / AGC</td>
+                <td><code>30–120 ms</code></td>
+                <td><code>20 ms</code></td>
+                <td>Everyday Teams &amp; Zoom calls</td>
+              </tr>
+              <tr>
+                <th scope="row">Ultra-Low</th>
+                <td><code>48 kbps VBR</code></td>
+                <td><code>10 ms</code></td>
+                <td>Mono (1ch)</td>
+                <td>On</td>
+                <td>AEC / AGC</td>
+                <td><code>20–80 ms</code></td>
+                <td><code>20 ms</code></td>
+                <td>Clean LAN or local Wi-Fi</td>
+              </tr>
+              <tr>
+                <th scope="row">Travel</th>
+                <td><code>24 kbps CBR</code></td>
+                <td><code>20 ms</code></td>
+                <td>Mono (1ch)</td>
+                <td>On (OSCE C7)</td>
+                <td>AEC / NS / AGC</td>
+                <td><code>30–150 ms</code></td>
+                <td><code>20 ms</code></td>
+                <td>Lossy hotel Wi-Fi &amp; roaming 5G</td>
+              </tr>
+              <tr>
+                <th scope="row">Music Hi-Fi</th>
+                <td><code>128 kbps VBR</code></td>
+                <td><code>20 ms</code></td>
+                <td>Stereo (2ch)</td>
+                <td>Off</td>
+                <td>Off (Raw)</td>
+                <td><code>60–180 ms</code></td>
+                <td><code>60 ms</code></td>
+                <td>Raw unfiltered stereo audio</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">
+          Receiver Voice DSP toggles (80 Hz HPF, 3:1 Soft-Knee Limiter, optional RNNoise) are
+          controlled independently on the desktop console.
+        </p>
+      </section>
+
+      <!-- Engineering Highlights -->
+      <section class="section container reveal">
+        <div class="section-header">
+          <span class="section-tag">Engineering</span>
+          <h2>Built for Deterministic Real-Time Audio</h2>
+          <p>
+            No Electron bloat, no external Node/Python server to babysit, and zero heap allocations
+            inside OS audio callbacks.
+          </p>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-kicker emerald">Native OS Audio</div>
+            <h3>CoreAudio HAL &amp; Windows 11 WASAPI</h3>
+            <p>
+              Joins Apple Silicon <code>os_workgroup_t</code> /
+              <code>QOS_CLASS_USER_INTERACTIVE</code> at 128-frame (~2.67 ms) quantum on macOS, and
+              negotiates WASAPI Exclusive Event-Driven → <code>IAudioClient3</code> → Shared with
+              MMCSS <code>Pro Audio</code> priority and driverless WASAPI Loopback on Windows 11.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-kicker violet">Built-In Sidecar</div>
+            <h3>Managed <code>cloudflared</code> Tunnel</h3>
+            <p>
+              Choose <strong>Built-in Token</strong> (paste any Cloudflare Zero Trust command),
+              one-click <strong>Quick Tunnel</strong> (<code>*.trycloudflare.com</code>), or
+              <strong>External</strong> OrbStack/Docker mode—with SHA-256 verified downloads,
+              live <code>/ready</code> telemetry, and HTTP/2 fallback for restrictive firewalls.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-kicker sky">Clock &amp; DSP</div>
+            <h3>Opus OSCE, PI-ASRC &amp; Zero-Latency DSP</h3>
+            <p>
+              Adaptive RFC 3550 jitter buffer pairs libopus OSCE/FEC/PLC with a continuous
+              <code>rubato</code> PI clock-drift resampler, 80 Hz Butterworth high-pass filter,
+              3:1 soft-knee limiter, clickless 5 ms mute ramp (<code>⌘⇧M</code> /
+              <code>Ctrl+Alt+M</code>), and optional RNNoise denoiser.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-kicker amber">Security &amp; Traversal</div>
+            <h3>Hash-Fragment Pairing &amp; TURN Fallback</h3>
+            <p>
+              Constant-time <code>XXXX-XXXX</code> passcode auth travels inside the WebSocket
+              first frame via <code>#key=</code> QR links (never logged by proxies). Direct P2P UDP
+              is preferred automatically with optional Cloudflare Realtime TURN minting
+              (1,000 GB/month free) and seamless ICE Restart.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <!-- Install & Setup Tabs -->
+      <section id="install" class="section container reveal">
+        <div class="section-header">
+          <span class="section-tag">Setup</span>
+          <h2>Install &amp; Quick Start</h2>
+          <p>
+            Select your desktop host OS to download the installer, wire a virtual audio bus, and
+            pair your phone in a couple of minutes.
+          </p>
+        </div>
+
+        <div class="tabs">
+          <div class="tablist" role="tablist" aria-label="Operating system setup guides">
+            <button
+              type="button"
+              role="tab"
+              id="tab-macos"
+              aria-selected="true"
+              tabindex="0"
+              focusgroupstart
+            >
+              macOS Apple Silicon (arm64)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="tab-windows"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              Windows 11 (x64 &amp; ARM64)
+            </button>
+          </div>
+
+          <div role="tabpanel" aria-labelledby="tab-macos" tabindex="0">
+            <div class="tabpanel-inner">
+              <ol class="steps-list">
+                <li>
+                  <strong>Install AirMic.app:</strong> Download the latest
+                  <code>AirMic_*_aarch64.dmg</code> from Releases, open it, and drag
+                  <strong>AirMic.app</strong> into <code>/Applications</code>.
+                </li>
+                <li>
+                  <strong>Clear Gatekeeper quarantine once:</strong> Because the DMG is ad-hoc
+                  signed without paid Apple notarization, run:
+                  <div class="code-block">
+                    <code>xattr -cr /Applications/AirMic.app</code>
+                    <button type="button" class="copy-btn" data-copy="xattr -cr /Applications/AirMic.app">Copy</button>
+                  </div>
+                </li>
+                <li>
+                  <strong>Install BlackHole 2ch:</strong> Click <strong>Install BlackHole 2ch</strong>
+                  inside the app banner (or run Homebrew manually), then click
+                  <strong>Rescan</strong>:
+                  <div class="code-block">
+                    <code>brew install --cask blackhole-2ch</code>
+                    <button type="button" class="copy-btn" data-copy="brew install --cask blackhole-2ch">Copy</button>
+                  </div>
+                </li>
+                <li>
+                  <strong>Start your tunnel &amp; route Teams:</strong> Open
+                  <strong>Pair / Tunnel</strong> to enable <strong>Built-in Token</strong> (ingress
+                  <code>http://127.0.0.1:8443</code>) or <strong>Quick Tunnel</strong>. In Teams
+                  or Zoom, pick <strong>BlackHole 2ch</strong> as <strong>Microphone</strong>. For
+                  optional return audio, pick a second virtual bus (e.g. <strong>VB-Cable</strong>
+                  or <strong>BlackHole 16ch</strong>) under <strong>Return Audio Capture</strong>
+                  and allow the macOS Microphone permission prompt.
+                </li>
+                <li>
+                  <strong>Pair your phone:</strong> Scan the QR code on the live tunnel banner
+                  (auto-fills your passcode from <code>#key=</code>) and tap
+                  <strong>Start Audio Stream</strong>.
+                </li>
+              </ol>
+
+              <div class="callout">
+                <strong>macOS Microphone Prompt Note:</strong> v2.1.2+ embeds the
+                <code>com.apple.security.device.audio-input</code> entitlement so macOS prompts once
+                and delivers live audio from virtual input buses instead of silent buffers.
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" aria-labelledby="tab-windows" hidden="until-found">
+            <div class="tabpanel-inner">
+              <ol class="steps-list">
+                <li>
+                  <strong>Install AirMic:</strong> Download
+                  <code>AirMic_*_x64-setup.exe</code> / <code>.msi</code> for x64 or
+                  <a
+                    id="dl-win-arm64"
+                    href="https://github.com/hubert17/AirMic-Sink/releases/latest"
+                  ><code>AirMic_*_arm64-setup.exe</code></a>
+                  for Snapdragon / Copilot+ ARM64 PCs.
+                </li>
+                <li>
+                  <strong>Install VB-Audio Virtual Cable:</strong> Download from
+                  <a href="https://vb-audio.com/Cable/" target="_blank" rel="noopener noreferrer">vb-audio.com/Cable</a>,
+                  extract the archive, run <code>VBCABLE_Setup_x64.exe</code> (or
+                  <code>VBCABLE_Setup.exe</code>) <strong>as Administrator</strong>, and click
+                  <strong>Rescan</strong> in AirMic.
+                </li>
+                <li>
+                  <strong>Start your tunnel:</strong> Open <strong>Pair / Tunnel</strong> and pick
+                  <strong>Built-in Token</strong> (Zero Trust ingress
+                  <code>http://127.0.0.1:8443</code>) or <strong>Quick Tunnel</strong>. AirMic
+                  downloads, SHA-256 verifies, and runs <code>cloudflared.exe</code> as a hidden
+                  sidecar.
+                </li>
+                <li>
+                  <strong>Route Teams / Zoom / Discord:</strong> Verify the
+                  <strong>440 Hz Sink Test</strong>, then select
+                  <code>CABLE Output (VB-Audio Virtual Cable)</code> as <strong>Microphone</strong>.
+                  For optional driverless return audio, pick
+                  <strong>Default System Output (WASAPI Loopback)</strong> under
+                  <strong>Return Audio Capture</strong>.
+                </li>
+                <li>
+                  <strong>Pair your phone:</strong> Click <strong>Show QR</strong> or
+                  <strong>Copy Link</strong> on the tunnel banner, scan from your phone, and tap
+                  <strong>Start Audio Stream</strong> (global mute hotkey:
+                  <code>Ctrl+Alt+M</code>).
+                </li>
+              </ol>
+
+              <div class="callout sky">
+                <strong>Zero Extra Cable on Windows:</strong> Driverless WASAPI Loopback captures
+                meeting speaker audio directly from your playback endpoint—only a single VB-Cable
+                install is needed for the virtual microphone.
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- FAQ Accordion -->
+      <section id="faq" class="section container reveal">
+        <div class="section-header">
+          <span class="section-tag">FAQ</span>
+          <h2>Common Questions</h2>
+          <p>Quick answers on macOS permissions, Windows routing, TURN relay, and travel presets.</p>
+        </div>
+
+        <div class="accordion" aria-label="Frequently asked questions">
+          <details>
+            <summary>Why does macOS say “AirMic is damaged and can’t be opened”?</summary>
+            <div class="faq-body">
+              <p>
+                Release DMGs are ad-hoc signed without paid Apple Developer ID notarization, so
+                Gatekeeper flags downloaded bundles with a quarantine attribute. Run
+                <code>xattr -cr /Applications/AirMic.app</code> once in Terminal after dragging the
+                app to <code>/Applications</code>.
+              </p>
+            </div>
+          </details>
+
+          <details>
+            <summary>Why does AirMic request macOS Microphone access for VB-Cable or BlackHole?</summary>
+            <div class="faq-body">
+              <p>
+                macOS privacy controls (TCC) treat every CoreAudio input stream—including virtual
+                buses—as a microphone. Without the <code>com.apple.security.device.audio-input</code>
+                entitlement and user approval, CoreAudio silently returns pure zeros. AirMic v2.1.2
+                includes the entitlement and prompts once when return capture is enabled.
+              </p>
+            </div>
+          </details>
+
+          <details>
+            <summary>Do I need a second virtual audio cable on Windows 11?</summary>
+            <div class="faq-body">
+              <p>
+                No. Windows 11 supports driverless <strong>WASAPI Loopback</strong>, so you only
+                need <strong>VB-Cable</strong> for the virtual microphone
+                (<code>CABLE Output</code>). Select
+                <strong>Default System Output (WASAPI Loopback)</strong> under
+                <strong>Return Audio Capture</strong> if you want host audio sent to your phone.
+              </p>
+            </div>
+          </details>
+
+          <details>
+            <summary>When should I enable Cloudflare Realtime TURN?</summary>
+            <div class="faq-body">
+              <p>
+                Direct P2P UDP works automatically on most networks. Enable
+                <strong>Cloudflare Realtime TURN</strong> (first 1,000 GB/month free) when joining
+                from strict hotel or corporate firewalls with symmetric NAT, or on home Wi-Fi
+                routers that lack NAT loopback for same-LAN testing.
+              </p>
+            </div>
+          </details>
+
+          <details>
+            <summary>Which Audio Mode preset works best when traveling?</summary>
+            <div class="faq-body">
+              <p>
+                Start with <strong>Studio Voice</strong> (48 kbps VBR, FEC on, 30–120 ms buffer).
+                If hotel Wi-Fi or roaming 5G introduces jitter or packet loss, switch to
+                <strong>Travel</strong> (24 kbps CBR, OSCE complexity 7, 30–150 ms buffer).
+                On a clean, low-jitter link, <strong>Ultra-Low</strong> drops to 10 ms frames.
+              </p>
+            </div>
+          </details>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>MIT © 2026 hubert17 (Gabs) · AirMic-Sink</span>
+        <div class="footer-links">
+          <a href="https://github.com/hubert17/AirMic-Sink" target="_blank" rel="noopener noreferrer">Repository</a>
+          <a href="https://github.com/hubert17/AirMic-Sink/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+          <a href="https://github.com/hubert17/AirMic-Sink/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+          <a href="https://github.com/hubert17/AirMic-Sink/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">License</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
